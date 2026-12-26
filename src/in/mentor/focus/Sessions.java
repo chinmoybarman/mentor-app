@@ -13,6 +13,10 @@ final class Sessions {
     final Map<String, Long> millis = new HashMap<>();
     String foreground;
 
+    // Until the first resume, one app may still be on screen from before the period began.
+    private boolean mayBeCarried = true;
+    private long screenOffAt = Long.MAX_VALUE;
+
     private final Map<String, Set<String>> open = new HashMap<>();
     private final Map<String, Long> since = new HashMap<>();
 
@@ -26,6 +30,7 @@ final class Sessions {
 
     void event(int type, String pkg, String cls, long time) {
         if (type == RESUMED) {
+            mayBeCarried = false;
             Set<String> set = open.computeIfAbsent(pkg, k -> new HashSet<>());
             if (set.isEmpty()) since.put(pkg, time);
             set.add(cls);
@@ -34,15 +39,16 @@ final class Sessions {
             // STOPPED is ignored: it can arrive late, after the same screen has resumed again.
             Set<String> set = open.get(pkg);
             if (set == null) {
-                // Already on screen when the period began.
-                open.put(pkg, new HashSet<>());
-                add(pkg, time - start);
+                // A pause without a resume. Later ones only trail a screen-off that already closed the app.
+                if (mayBeCarried) add(pkg, Math.min(time, screenOffAt) - start);
+                mayBeCarried = false;
             } else if (set.remove(cls) && set.isEmpty()) {
                 add(pkg, time - since.remove(pkg));
                 if (pkg.equals(foreground)) foreground = null;
             }
         } else if (type == SCREEN_OFF) {
             closeAll(time);
+            screenOffAt = Math.min(screenOffAt, time);
             open.clear();
             foreground = null;
         }

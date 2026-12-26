@@ -39,6 +39,21 @@ public class SessionsTest {
         d.closeAll(100);
         check("screen off stops the clock", 20L, d.millis.get("ig"));
 
+        Sessions e = new Sessions();     // Android sends the pause just after the screen goes off
+        for (int t = 1000; t <= 3000; t += 1000) {
+            e.event(R, "ig", "Main", t);
+            e.event(Sessions.SCREEN_OFF, "android", "", t + 10);
+            e.event(P, "ig", "Main", t + 11);
+        }
+        e.closeAll(5000);
+        check("pause after screen off adds nothing", 30L, e.millis.get("ig"));
+
+        Sessions g = new Sessions();     // open at midnight, then the screen goes off before the pause
+        g.event(Sessions.SCREEN_OFF, "android", "", 20);
+        g.event(P, "ig", "Main", 21);
+        g.closeAll(100);
+        check("carried session ends at screen off", 20L, g.millis.get("ig"));
+
         if (failed > 0) System.exit(1);
     }
 }

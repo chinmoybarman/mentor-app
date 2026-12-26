@@ -229,6 +229,7 @@ public class MainActivity extends Activity {
             }
             item.addView(icon, new LinearLayout.LayoutParams(dp(64), dp(32)));
             TextView label = Ui.text(this, TABS[i], 12, on ? Ui.ink : Ui.muted, true);
+            label.setGravity(Gravity.CENTER);
             label.setPadding(0, dp(4), 0, 0);
             item.addView(label);
             item.setSelected(on);
@@ -325,6 +326,7 @@ public class MainActivity extends Activity {
             selectedDay = day;
             updateHistory();
         });
+        chart.animateIn();
         c.addView(chart, Ui.top(this, 12));
         dayBox = section(null);
         summaryBox = section("This week");
@@ -570,8 +572,11 @@ public class MainActivity extends Activity {
         s.setPadding(dp(8), dp(12), dp(8), dp(12));
         s.setBackground(Ui.round(this, Ui.high, 20));
         TextView value = Ui.text(this, "–", 20, Ui.ink, true);
+        value.setGravity(Gravity.CENTER);
         s.addView(value);
-        s.addView(text(label, 13, Ui.muted));
+        TextView caption = text(label, 13, Ui.muted);
+        caption.setGravity(Gravity.CENTER);
+        s.addView(caption);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
         if (parent.getChildCount() > 0) p.leftMargin = dp(8);
         parent.addView(s, p);
