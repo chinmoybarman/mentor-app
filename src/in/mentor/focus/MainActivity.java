@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     private static final String[] TABS = {"Today", "History", "Settings"};
     private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_chart, R.drawable.ic_settings};
     private static final long REFRESH_MS = 5000;
+    private static final int ASK_WRITE = 2;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
@@ -69,10 +70,12 @@ public class MainActivity extends Activity {
     private LinearLayout guardCard, planBox, appsBox, summaryBox, dayBox, updateBox;
     private Switch guardSwitch;
     private ChartView chart;
+    private Button sendButton;
+    private TextView sendNote;
 
     private long latest;
     private String updateNote = "";
-    private boolean updating;
+    private boolean updating, sending;
 
     private final Runnable refresh = new Runnable() {
         @Override
@@ -188,6 +191,7 @@ public class MainActivity extends Activity {
     private void showPage(boolean animate) {
         ring = null;
         chart = null;
+        sendButton = null;
         guardCard = planBox = appsBox = summaryBox = dayBox = updateBox = null;
         root.removeAllViews();
         access = Data.hasUsageAccess(this);
@@ -313,9 +317,13 @@ public class MainActivity extends Activity {
         appsBox = section("Most used");
 
         LinearLayout coach = card("Claude mentor");
-        coach.addView(text("Send today's numbers and get tomorrow's goals.", 14, Ui.muted), Ui.top(this, 2));
-        coach.addView(Ui.button(this, "Send report to Claude", true, this::share), Ui.top(this, 16));
+        sendNote = text("", 14, Ui.muted);
+        coach.addView(sendNote, Ui.top(this, 2));
+        sendButton = Ui.button(this, "", true, this::sendReport);
+        coach.addView(sendButton, Ui.top(this, 16));
+        showSend();
         coach.addView(Ui.button(this, "Open daily tracker", false, this::openTracker), Ui.top(this, 8));
+        coach.addView(Ui.button(this, "Share in another app", false, this::share), Ui.top(this, 8));
     }
 
     private void historyPage() {
@@ -699,6 +707,107 @@ public class MainActivity extends Activity {
                 .putExtra(Intent.EXTRA_SUBJECT, "Mentor report " + day)
                 .putExtra(Intent.EXTRA_TEXT, s.toString());
         open(Intent.createChooser(send, "Send to Claude or save to Drive"));
+    }
+
+    // ---- one-tap report ----
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != ASK_WRITE) return;
+        if (granted(Manifest.permission.WRITE_CALENDAR)) sendReport();
+        else say("Allow calendar access to send reports");
+    }
+
+    private void showSend() {
+        if (sendButton == null) return;
+        boolean today = LocalDate.now().toString().equals(Data.prefs(this).getString("sentDay", ""));
+        sendButton.setText(sending ? "Sending…" : today ? "Send again" : "Send report to Claude");
+        sendButton.setEnabled(!sending);
+        sendButton.setAlpha(sending ? .6f : 1);
+        sendNote.setText(sending ? "Uploading. This can take a minute; you can keep using your phone." : today ? Data.prefs(this).getString("sentNote", "")
+                : "One tap. Claude reads it at your nightly check-in.");
+    }
+
+    private void sendReport() {
+        if (sending) return;
+        if (usage == null) {
+            say("Still reading your screen time. Try again in a moment.");
+            return;
+        }
+        if (!granted(Manifest.permission.WRITE_CALENDAR)) {
+            requestPermissions(new String[]{Manifest.permission.READ_CALENDAR,
+                    Manifest.permission.WRITE_CALENDAR}, ASK_WRITE);
+            return;
+        }
+        List<Report.Target> targets = Report.targets(this);
+        if (targets.isEmpty()) {
+            say("Add your Google account to this phone's calendar first");
+            return;
+        }
+        String saved = Data.prefs(this).getString("reportAccount", "");
+        for (Report.Target t : targets) {
+            if (targets.size() == 1 || t.account.equals(saved)) {
+                sendTo(t);
+                return;
+            }
+        }
+        String[] names = targets.stream().map(t -> t.account).toArray(String[]::new);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Which account does Claude use?")
+                .setItems(names, (d, i) -> {
+                    Data.prefs(this).edit().putString("reportAccount", names[i]).apply();
+                    sendTo(targets.get(i));
+                })
+                .show();
+    }
+
+    private void sendTo(Report.Target target) {
+        sending = true;
+        showSend();
+        String body = numbers();
+        new Thread(() -> {
+            String note;
+            boolean saved = false;
+            try {
+                Uri event = Report.save(this, target, body);
+                saved = true;
+                String at = new SimpleDateFormat("HH:mm", Locale.ENGLISH).format(new Date());
+                note = Report.delivered(this, event, 90000) ? "Sent at " + at
+                        : "Saved at " + at + ". It sends when your calendar syncs.";
+            } catch (RuntimeException | InterruptedException e) {
+                Log.w("Mentor", "Report not sent", e);
+                note = saved ? "Saved. It sends when your calendar syncs." : "Not sent: " + e.getMessage();
+            }
+            String result = note;
+            boolean ok = saved;
+            handler.post(() -> {
+                sending = false;
+                if (ok) {
+                    Data.prefs(this).edit().putString("sentDay", LocalDate.now().toString())
+                            .putString("sentNote", result).apply();
+                } else {
+                    say(result);
+                }
+                showSend();
+            });
+        }).start();
+    }
+
+    private String numbers() {
+        StringBuilder s = new StringBuilder("Reel apps: ").append(usage.reelMinutes()).append(" min (limit ")
+                .append(Data.limit(this)).append(")\n")
+                .append("YouTube: ").append(usage.minutes(Data.YOUTUBE)).append(" min\n")
+                .append("Total screen: ").append(usage.totalMinutes()).append(" min\n")
+                .append("Focus guard: ").append(GuardService.running ? "on" : "off").append('\n');
+        if (week != null) {
+            s.append("Reel minutes, last 7 days:\n");
+            for (Data.Day d : week) {
+                s.append(new SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(new Date(d.start))).append(": ")
+                        .append(d.hasData() ? d.usage.reelMinutes() : "no data").append('\n');
+            }
+        }
+        return s.toString();
     }
 
     // ---- actions ----
