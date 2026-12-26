@@ -9,10 +9,11 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 
 import java.util.Arrays;
 
@@ -20,9 +21,11 @@ import java.util.Arrays;
 public class GuardService extends Service {
     private static final String LIVE = "live", ALERT = "alert";
     private static final long EVERY_MS = 5000, REPEAT_MS = 3 * 60 * 1000;
-    static boolean running;
+    static volatile boolean running;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
+    // Reading a day of events is slow, so it stays off the thread that draws the screen.
+    private final HandlerThread worker = new HandlerThread("guard");
+    private Handler handler;
     private long lastAlert;
 
     private final Runnable tick = new Runnable() {
@@ -30,12 +33,19 @@ public class GuardService extends Service {
         public void run() {
             try {
                 check();
-            } catch (RuntimeException ignored) {
-                // Permission may have been revoked; try again on the next tick.
+            } catch (RuntimeException e) {
+                Log.w("Mentor", "Guard check failed", e); // e.g. access revoked; the next tick retries
             }
             handler.postDelayed(this, EVERY_MS);
         }
     };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        worker.start();
+        handler = new Handler(worker.getLooper());
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -105,7 +115,7 @@ public class GuardService extends Service {
     @Override
     public void onDestroy() {
         running = false;
-        handler.removeCallbacks(tick);
+        worker.quit();
         super.onDestroy();
     }
 

@@ -247,7 +247,7 @@ public class MainActivity extends Activity {
         LinearLayout row = Ui.row(this);
         row.setPadding(dp(4), 0, 0, dp(4));
         LinearLayout left = Ui.column(this);
-        left.addView(Ui.text(this, tab == 0 ? greeting() : TABS[tab], 28, Ui.ink, false));
+        left.addView(Ui.text(this, tab == 0 ? greeting() : TABS[tab], 24, Ui.ink, false));
         left.addView(text(new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(new Date()), 14, Ui.muted));
         row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
 
