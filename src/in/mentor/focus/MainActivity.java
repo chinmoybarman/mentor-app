@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -26,6 +27,7 @@ import android.widget.TextView;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -40,6 +42,9 @@ public class MainActivity extends Activity {
     private long latest;
     private String updateNote = "";
     private boolean updating;
+    private final String[] dayNames = new String[7];
+    private final long[] dayReels = new long[7];
+    private final long[] dayTotal = new long[7];
 
     private final Runnable refresh = new Runnable() {
         @Override
@@ -159,6 +164,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (Data.hasUsageAccess(this)) loadHistory();
         handler.post(refresh);
     }
 
@@ -185,19 +191,21 @@ public class MainActivity extends Activity {
 
         Data.Usage u = Data.usageToday(this);
         long reels = u.reelMinutes();
-        int color = reels >= Data.REEL_LIMIT_MIN ? WARN : ACCENT;
+        int limit = Data.limit(this);
+        int color = reels >= limit ? WARN : ACCENT;
 
         LinearLayout today = card("Reel apps today");
         today.addView(text(reels + " min", 44, color, true));
         ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(Data.REEL_LIMIT_MIN);
-        bar.setProgress((int) Math.min(reels, Data.REEL_LIMIT_MIN));
+        bar.setMax(limit);
+        bar.setProgress((int) Math.min(reels, limit));
         bar.setProgressTintList(ColorStateList.valueOf(color));
         today.addView(bar);
-        today.addView(text("Limit " + Data.REEL_LIMIT_MIN + " min · YouTube " + u.minutes(Data.YOUTUBE)
+        today.addView(text("Limit " + limit + " min · YouTube " + u.minutes(Data.YOUTUBE)
                 + " min · all screen " + u.totalMinutes() + " min", 13, MUTED, false));
         today.addView(button(GuardService.running ? "Stop focus guard" : "Start focus guard", () -> {
             Intent i = new Intent(this, GuardService.class);
+            Data.prefs(this).edit().putBoolean("guard", !GuardService.running).apply();
             if (GuardService.running) {
                 stopService(i);
                 GuardService.running = false;
@@ -207,6 +215,15 @@ public class MainActivity extends Activity {
             }
             render();
         }));
+        today.addView(button("Change reel limit", this::askLimit));
+        if (!Settings.canDrawOverlays(this)) {
+            today.addView(text("Optional: cover reel apps with a full page during study blocks.",
+                    13, MUTED, false));
+            today.addView(button("Allow display over other apps", () -> startActivity(new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())))));
+        }
+        historyCard(limit);
 
         LinearLayout plan = card("Today's calendar");
         List<Data.Event> events = Data.eventsToday(this);
@@ -235,11 +252,60 @@ public class MainActivity extends Activity {
         updateCard();
     }
 
+    private void loadHistory() {
+        Calendar day = Calendar.getInstance();
+        day.setTimeInMillis(Data.startOfDay());
+        SimpleDateFormat name = new SimpleDateFormat("EEE d", Locale.ENGLISH);
+        long end = System.currentTimeMillis();
+        for (int i = 0; i < 7; i++) {
+            long start = day.getTimeInMillis();
+            Data.Usage u = Data.usage(this, start, end);
+            dayNames[i] = name.format(new Date(start));
+            dayReels[i] = u.reelMinutes();
+            dayTotal[i] = u.totalMinutes();
+            end = start;
+            day.add(Calendar.DAY_OF_MONTH, -1);
+        }
+    }
+
+    private void historyCard(int limit) {
+        LinearLayout c = card("Reels, last 7 days");
+        for (int i = 0; i < 7; i++) {
+            if (dayNames[i] == null) continue;
+            boolean none = dayTotal[i] == 0;
+            c.addView(text(dayNames[i] + "  ·  " + (none ? "no data" : dayReels[i] + " min"),
+                    13, none ? MUTED : INK, false));
+            ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax((int) Math.max(limit * 2L, dayReels[i]));
+            bar.setProgress((int) dayReels[i]);
+            bar.setProgressTintList(ColorStateList.valueOf(dayReels[i] > limit ? WARN : ACCENT));
+            c.addView(bar);
+        }
+    }
+
+    private void askLimit() {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(Data.limit(this)));
+        new AlertDialog.Builder(this)
+                .setTitle("Daily reel limit (minutes)")
+                .setView(input)
+                .setPositiveButton("Save", (d, w) -> {
+                    String s = input.getText().toString().trim();
+                    if (s.matches("[1-9][0-9]{0,2}")) {
+                        Data.prefs(this).edit().putInt("limit", Integer.parseInt(s)).apply();
+                        render();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private String report(Data.Usage u, List<Data.Event> events) {
         String day = new SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(new Date());
         StringBuilder s = new StringBuilder("Mentor report " + day + "\n")
                 .append("Reel apps: ").append(u.reelMinutes()).append(" min (limit ")
-                .append(Data.REEL_LIMIT_MIN).append(")\n")
+                .append(Data.limit(this)).append(")\n")
                 .append("YouTube: ").append(u.minutes(Data.YOUTUBE)).append(" min\n")
                 .append("Total screen: ").append(u.totalMinutes()).append(" min\n")
                 .append("Calendar:\n");

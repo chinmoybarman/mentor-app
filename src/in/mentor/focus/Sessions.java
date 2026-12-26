@@ -1,0 +1,60 @@
+package in.mentor.focus;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+/** Turns a time-ordered stream of usage events into foreground time per app. Plain Java. */
+final class Sessions {
+    static final int RESUMED = 0, PAUSED = 1, STOPPED = 2, SCREEN_OFF = 3;
+    private final long start;
+
+    final Map<String, Long> millis = new HashMap<>();
+    String foreground;
+
+    private final Map<String, Set<String>> open = new HashMap<>();
+    private final Map<String, Long> since = new HashMap<>();
+
+    Sessions() {
+        this(0);
+    }
+
+    Sessions(long start) {
+        this.start = start;
+    }
+
+    void event(int type, String pkg, String cls, long time) {
+        if (type == RESUMED) {
+            Set<String> set = open.computeIfAbsent(pkg, k -> new HashSet<>());
+            if (set.isEmpty()) since.put(pkg, time);
+            set.add(cls);
+            foreground = pkg;
+        } else if (type == PAUSED) {
+            // STOPPED is ignored: it can arrive late, after the same screen has resumed again.
+            Set<String> set = open.get(pkg);
+            if (set == null) {
+                // Already on screen when the period began.
+                open.put(pkg, new HashSet<>());
+                add(pkg, time - start);
+            } else if (set.remove(cls) && set.isEmpty()) {
+                add(pkg, time - since.remove(pkg));
+                if (pkg.equals(foreground)) foreground = null;
+            }
+        } else if (type == SCREEN_OFF) {
+            closeAll(time);
+            open.clear();
+            foreground = null;
+        }
+    }
+
+    /** Counts whatever is still on screen up to the given time. */
+    void closeAll(long time) {
+        for (Map.Entry<String, Long> s : since.entrySet()) add(s.getKey(), time - s.getValue());
+        since.clear();
+    }
+
+    private void add(String pkg, long ms) {
+        millis.merge(pkg, Math.max(0, ms), Long::sum);
+    }
+}

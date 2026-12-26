@@ -5,6 +5,9 @@ import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.ContentUris;
 import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ResolveInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -14,14 +17,20 @@ import android.provider.CalendarContract;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /** Reads screen usage and calendar events. Nothing here leaves the phone. */
 final class Data {
-    static final int REEL_LIMIT_MIN = 45;
+    static final int DEFAULT_LIMIT_MIN = 45;
+
+    static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    }
+
+    static int limit(Context c) {
+        return prefs(c).getInt("limit", DEFAULT_LIMIT_MIN);
+    }
     static final String[] REEL_APPS = {
             "com.instagram.android", "com.facebook.katana", "com.snapchat.android"};
     static final String YOUTUBE = "com.google.android.youtube";
@@ -79,45 +88,38 @@ final class Data {
 
     /** Foreground time per app since midnight, built from usage events. */
     static Usage usageToday(Context c) {
-        Usage u = new Usage();
+        return usage(c, startOfDay(), System.currentTimeMillis());
+    }
+
+    static Usage usage(Context c, long from, long to) {
         UsageStatsManager usm = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
-        long now = System.currentTimeMillis();
-        UsageEvents events = usm.queryEvents(startOfDay(), now);
-        Map<String, Set<String>> open = new HashMap<>();
-        Map<String, Long> since = new HashMap<>();
+        UsageEvents events = usm.queryEvents(from, to);
+        Sessions s = new Sessions(from);
         UsageEvents.Event e = new UsageEvents.Event();
         while (events.getNextEvent(e)) {
-            String pkg = e.getPackageName();
-            int type = e.getEventType();
-            if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
-                Set<String> set = open.computeIfAbsent(pkg, k -> new HashSet<>());
-                if (set.isEmpty()) since.put(pkg, e.getTimeStamp());
-                set.add(String.valueOf(e.getClassName()));
-                u.foreground = pkg;
-            } else if (type == UsageEvents.Event.ACTIVITY_PAUSED
-                    || type == UsageEvents.Event.ACTIVITY_STOPPED) {
-                Set<String> set = open.get(pkg);
-                if (set != null && set.remove(String.valueOf(e.getClassName())) && set.isEmpty()) {
-                    add(u, pkg, e.getTimeStamp() - since.remove(pkg));
-                    if (pkg.equals(u.foreground)) u.foreground = null;
-                }
-            } else if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE
-                    || type == UsageEvents.Event.DEVICE_SHUTDOWN) {
-                for (Map.Entry<String, Long> s : since.entrySet()) {
-                    add(u, s.getKey(), e.getTimeStamp() - s.getValue());
-                }
-                since.clear();
-                open.clear();
-                u.foreground = null;
+            int type;
+            switch (e.getEventType()) {
+                case UsageEvents.Event.ACTIVITY_RESUMED: type = Sessions.RESUMED; break;
+                case UsageEvents.Event.ACTIVITY_PAUSED: type = Sessions.PAUSED; break;
+                case UsageEvents.Event.SCREEN_NON_INTERACTIVE:
+                case UsageEvents.Event.DEVICE_SHUTDOWN: type = Sessions.SCREEN_OFF; break;
+                default: continue;
             }
+            s.event(type, e.getPackageName(), String.valueOf(e.getClassName()), e.getTimeStamp());
         }
-        for (Map.Entry<String, Long> s : since.entrySet()) add(u, s.getKey(), now - s.getValue());
+        s.closeAll(to);
+        Usage u = new Usage();
+        u.millis.putAll(s.millis);
+        u.foreground = s.foreground;
         u.millis.remove(c.getPackageName());
+        u.millis.remove(homeApp(c));
         return u;
     }
 
-    private static void add(Usage u, String pkg, long ms) {
-        u.millis.merge(pkg, Math.max(0, ms), Long::sum);
+    private static String homeApp(Context c) {
+        ResolveInfo r = c.getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0);
+        return r == null ? "" : r.activityInfo.packageName;
     }
 
     static String appName(Context c, String pkg) {

@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.Settings;
 
 import java.util.Arrays;
 
@@ -60,20 +61,27 @@ public class GuardService extends Service {
         Data.Usage u = Data.usageToday(this);
         long reels = u.reelMinutes();
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.notify(1, build(LIVE, "Reels today: " + reels + " of " + Data.REEL_LIMIT_MIN + " min",
+        nm.notify(1, build(LIVE, "Reels today: " + reels + " of " + Data.limit(this) + " min",
                 "YouTube " + u.minutes(Data.YOUTUBE) + " min · screen " + u.totalMinutes() + " min"));
 
         if (u.foreground == null || !Arrays.asList(Data.REEL_APPS).contains(u.foreground)) return;
         long now = System.currentTimeMillis();
-        if (now - lastAlert < REPEAT_MS) return;
+        if (now < Data.prefs(this).getLong("snoozeUntil", 0)) return;
         String study = null;
         for (Data.Event e : Data.eventsToday(this)) {
             if (e.isStudy() && e.begin <= now && now < e.end) study = e.title;
         }
+        if (study != null && Settings.canDrawOverlays(this)) {
+            startActivity(new Intent(this, StudyActivity.class)
+                    .putExtra("event", study)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            return;
+        }
+        if (now - lastAlert < REPEAT_MS) return;
         if (study != null) {
             nm.notify(2, build(ALERT, "Close it. This is study time.", study));
             lastAlert = now;
-        } else if (reels >= Data.REEL_LIMIT_MIN) {
+        } else if (reels >= Data.limit(this)) {
             nm.notify(2, build(ALERT, "Reel limit reached",
                     reels + " minutes today. Your GATE date does not move."));
             lastAlert = now;
