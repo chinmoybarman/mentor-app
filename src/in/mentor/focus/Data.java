@@ -60,9 +60,39 @@ final class Data {
         }
     }
 
+    static final class Day {
+        final long start;
+        final Usage usage;
+
+        Day(long start, Usage usage) {
+            this.start = start;
+            this.usage = usage;
+        }
+
+        /** Android forgets old events, so an empty day means no record, not zero use. */
+        boolean hasData() {
+            return usage.totalMinutes() > 0;
+        }
+    }
+
+    /** The last seven days, newest first. Slow: call off the main thread. */
+    static Day[] week(Context c) {
+        Day[] out = new Day[7];
+        Calendar day = Calendar.getInstance();
+        long end = day.getTimeInMillis();
+        day.setTimeInMillis(startOfDay());
+        for (int i = 0; i < out.length; i++) {
+            long start = day.getTimeInMillis();
+            out[i] = new Day(start, usage(c, start, end));
+            end = start;
+            day.add(Calendar.DAY_OF_MONTH, -1);
+        }
+        return out;
+    }
+
     static final class Event {
         String title;
-        long begin, end;
+        long id, begin, end;
 
         boolean isStudy() {
             String t = title.toLowerCase();
@@ -140,7 +170,8 @@ final class Data {
         ContentUris.appendId(b, start);
         ContentUris.appendId(b, start + 24L * 60 * 60 * 1000 - 1);
         String[] cols = {CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN,
-                CalendarContract.Instances.END, CalendarContract.Instances.ALL_DAY};
+                CalendarContract.Instances.END, CalendarContract.Instances.ALL_DAY,
+                CalendarContract.Instances.EVENT_ID};
         try (Cursor cur = c.getContentResolver().query(b.build(), cols, null, null,
                 CalendarContract.Instances.BEGIN + " ASC")) {
             while (cur != null && cur.moveToNext()) {
@@ -149,6 +180,7 @@ final class Data {
                 ev.title = cur.getString(0) == null ? "(no title)" : cur.getString(0);
                 ev.begin = cur.getLong(1);
                 ev.end = cur.getLong(2);
+                ev.id = cur.getLong(4);
                 out.add(ev);
             }
         }

@@ -14,32 +14,38 @@ public class StudyActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        Ui.load(this);
+        Ui.systemBars(getWindow(), Ui.bg);
+        LinearLayout root = Ui.column(this);
         root.setGravity(Gravity.CENTER);
-        root.setBackgroundColor(Ui.BG);
-        int pad = Math.round(32 * getResources().getDisplayMetrics().density);
+        root.setBackgroundColor(Ui.bg);
+        int pad = Ui.dp(this, 32);
         root.setPadding(pad, pad, pad, pad);
-        root.addView(text("This is study time.", 28));
-        root.addView(text(getIntent().getStringExtra("event"), 16));
 
-        root.addView(Ui.button(this, "Close and go back to work", true, this::goHome), Ui.top(this, 12));
+        LinearLayout badge = Ui.row(this);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(Ui.round(this, Ui.tonal, 48));
+        int size = Ui.dp(this, 44);
+        badge.addView(Ui.icon(this, R.drawable.ic_shield, Ui.onTonal), new LinearLayout.LayoutParams(size, size));
+        root.addView(badge, new LinearLayout.LayoutParams(Ui.dp(this, 96), Ui.dp(this, 96)));
+        badge.setScaleX(.5f);
+        badge.setScaleY(.5f);
+        badge.animate().scaleX(1).scaleY(1).setDuration(450).setInterpolator(Ui.EASE).start();
+
+        TextView title = Ui.text(this, "This is study time", 28, Ui.ink, false);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title, Ui.top(this, 28));
+        TextView event = Ui.text(this, getIntent().getStringExtra("event"), 16, Ui.muted, false);
+        event.setGravity(Gravity.CENTER);
+        root.addView(event, Ui.top(this, 8));
+
+        root.addView(Ui.button(this, "Close and go back to work", true, this::goHome), Ui.top(this, 36));
         root.addView(Ui.button(this, "I need 5 minutes", false, () -> {
             Data.prefs(this).edit()
                     .putLong("snoozeUntil", System.currentTimeMillis() + SNOOZE_MS).apply();
             finish();
         }), Ui.top(this, 10));
         setContentView(root);
-    }
-
-    private TextView text(String s, int sp) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(sp);
-        t.setTextColor(0xFFEAF0F6);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(0, 0, 0, sp);
-        return t;
     }
 
     private void goHome() {

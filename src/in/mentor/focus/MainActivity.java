@@ -2,25 +2,34 @@ package in.mentor.focus;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ContentUris;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.CalendarContract;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.IOException;
 import java.text.SimpleDateFormat;
@@ -28,52 +37,70 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 public class MainActivity extends Activity {
     private static final String[] TABS = {"Today", "History", "Settings"};
+    private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_chart, R.drawable.ic_settings};
+    private static final long REFRESH_MS = 5000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private ScrollView scroll;
     private LinearLayout root, nav;
-    private int tab;
+    private int tab, selectedDay;
+    private boolean access, opened;
+
+    // Latest readings. Null until the first read finishes.
+    private Data.Usage usage;
+    private List<Data.Event> events = Collections.emptyList();
+    private Data.Day[] week;
+
+    // Views of the visible page that change while it is open. Null on other pages.
+    private RingView ring;
+    private TextView verdict, youtube, total, guardNote;
+    private LinearLayout guardCard, planBox, appsBox, summaryBox, dayBox, updateBox;
+    private Switch guardSwitch;
+    private ChartView chart;
+
     private long latest;
     private String updateNote = "";
     private boolean updating;
-    private final String[] dayNames = new String[7];
-    private final long[] dayReels = new long[7];
-    private final long[] dayTotal = new long[7];
 
     private final Runnable refresh = new Runnable() {
         @Override
         public void run() {
-            render();
-            handler.postDelayed(this, 5000);
+            if (Data.hasUsageAccess(MainActivity.this) != access) showPage(false);
+            read(false);
+            handler.postDelayed(this, REFRESH_MS);
         }
     };
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.CARD);
+        Ui.load(this);
+        Ui.systemBars(getWindow(), Ui.card);
         if (state != null) tab = state.getInt("tab");
 
-        LinearLayout frame = new LinearLayout(this);
-        frame.setOrientation(LinearLayout.VERTICAL);
-        frame.setBackgroundColor(Ui.BG);
+        LinearLayout frame = Ui.column(this);
+        frame.setBackgroundColor(Ui.bg);
         scroll = new ScrollView(this);
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(18), dp(18), dp(24));
+        scroll.setVerticalScrollBarEnabled(false);
+        root = Ui.column(this);
+        root.setPadding(dp(16), dp(20), dp(16), dp(28));
         scroll.addView(root);
         frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        nav = new LinearLayout(this);
-        nav.setBackgroundColor(Ui.CARD);
-        nav.setPadding(dp(10), dp(8), dp(10), dp(8));
+        nav = Ui.row(this);
+        nav.setBackgroundColor(Ui.card);
+        nav.setPadding(dp(8), dp(12), dp(8), dp(12));
         frame.addView(nav);
         setContentView(frame);
 
@@ -95,8 +122,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (Data.hasUsageAccess(this)) loadHistory();
-        handler.post(refresh);
+        showPage(!opened); // also picks up permissions changed in system settings
+        opened = true;
+        read(true);
+        handler.postDelayed(refresh, REFRESH_MS);
     }
 
     @Override
@@ -105,230 +134,464 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
-    // ---- screens ----
+    @Override
+    protected void onDestroy() {
+        reader.shutdownNow();
+        super.onDestroy();
+    }
 
-    private void render() {
+    @Override
+    public void onBackPressed() {
+        if (tab == 0) super.onBackPressed();
+        else openTab(0);
+    }
+
+    // ---- data ----
+
+    /** Reads usage and calendar in the background, then updates the open page. */
+    private void read(boolean withWeek) {
+        if (!Data.hasUsageAccess(this) || reader.isShutdown()) return;
+        reader.execute(() -> {
+            try {
+                Data.Usage u = Data.usageToday(this);
+                List<Data.Event> e = Data.eventsToday(this);
+                handler.post(() -> {
+                    usage = u;
+                    events = e;
+                    updatePage();
+                });
+                if (!withWeek) return;
+                Data.Day[] w = Data.week(this);
+                handler.post(() -> {
+                    week = w;
+                    updateHistory();
+                    if (chart != null) chart.animateIn();
+                });
+            } catch (RuntimeException ex) {
+                Log.w("Mentor", "Could not read usage", ex); // access revoked mid-read; next tick retries
+            }
+        });
+    }
+
+    // ---- pages ----
+
+    private void openTab(int index) {
+        if (index == tab) {
+            scroll.smoothScrollTo(0, 0);
+            return;
+        }
+        tab = index;
+        showPage(true);
+        scroll.scrollTo(0, 0);
+    }
+
+    private void showPage(boolean animate) {
+        ring = null;
+        chart = null;
+        guardCard = planBox = appsBox = summaryBox = dayBox = updateBox = null;
         root.removeAllViews();
-        renderNav();
+        access = Data.hasUsageAccess(this);
+        showNav(animate);
         header();
-        if (!Data.hasUsageAccess(this)) {
-            LinearLayout c = card("One permission needed");
-            c.addView(text("Allow usage access so the app can measure your screen time.", 15, Ui.INK));
-            c.addView(button("Open usage access settings", true,
-                    () -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))), Ui.top(this, 12));
-            updateCard();
-        } else if (tab == 1) {
-            history();
-        } else if (tab == 2) {
-            settings();
-        } else {
-            today();
+        if (!access) accessPage();
+        else if (tab == 1) historyPage();
+        else if (tab == 2) settingsPage();
+        else todayPage();
+        updatePage();
+        updateHistory();
+        showUpdate();
+        if (animate) {
+            for (int i = 0; i < root.getChildCount(); i++) {
+                View v = root.getChildAt(i);
+                v.setAlpha(0);
+                v.setTranslationY(dp(28));
+                v.animate().alpha(1).translationY(0).setStartDelay(i * 40L).setDuration(380)
+                        .setInterpolator(Ui.EASE).start();
+            }
         }
     }
 
-    private void renderNav() {
+    private void showNav(boolean animate) {
         nav.removeAllViews();
         for (int i = 0; i < TABS.length; i++) {
             final int index = i;
-            TextView t = Ui.text(this, TABS[i], 14, i == tab ? Ui.ACCENT : Ui.MUTED, true);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(0, dp(12), 0, dp(12));
-            if (i == tab) t.setBackground(Ui.round(this, Ui.RAISED, 14));
-            t.setSelected(i == tab);
-            t.setOnClickListener(v -> {
-                tab = index;
-                render();
-                scroll.scrollTo(0, 0);
-            });
-            nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+            boolean on = i == tab;
+            LinearLayout item = Ui.column(this);
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            ImageView icon = Ui.icon(this, TAB_ICONS[i], on ? Ui.onTonal : Ui.muted);
+            icon.setPadding(dp(20), dp(4), dp(20), dp(4));
+            if (on) {
+                icon.setBackground(Ui.round(this, Ui.tonal, 16));
+                if (animate) {
+                    icon.setScaleX(.6f);
+                    icon.animate().scaleX(1).setDuration(300).setInterpolator(Ui.EASE).start();
+                }
+            }
+            item.addView(icon, new LinearLayout.LayoutParams(dp(64), dp(32)));
+            TextView label = Ui.text(this, TABS[i], 12, on ? Ui.ink : Ui.muted, true);
+            label.setPadding(0, dp(4), 0, 0);
+            item.addView(label);
+            item.setSelected(on);
+            item.setContentDescription(TABS[i]);
+            Ui.tap(item, () -> openTab(index));
+            nav.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
         }
     }
 
     private void header() {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        left.addView(Ui.text(this, tab == 0 ? "Mentor" : TABS[tab], 28, Ui.INK, true));
-        left.addView(text(new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(new Date()),
-                13, Ui.MUTED));
+        LinearLayout row = Ui.row(this);
+        row.setPadding(dp(4), 0, 0, dp(4));
+        LinearLayout left = Ui.column(this);
+        left.addView(Ui.text(this, tab == 0 ? greeting() : TABS[tab], 28, Ui.ink, false));
+        left.addView(text(new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(new Date()), 14, Ui.muted));
         row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
 
-        String exam = Data.prefs(this).getString("exam", "");
-        String label = "Set GATE date";
-        if (!exam.isEmpty()) {
-            long days = ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(exam));
-            label = days > 1 ? days + " days to GATE" : days == 1 ? "GATE tomorrow"
-                    : days == 0 ? "GATE today" : "Set GATE date";
-        }
-        TextView pill = Ui.text(this, label, 13, Ui.ACCENT, true);
-        pill.setBackground(Ui.round(this, Ui.CARD, 20));
-        pill.setPadding(dp(14), dp(9), dp(14), dp(9));
-        pill.setOnClickListener(v -> askExam());
-        row.addView(pill);
+        LinearLayout chip = Ui.row(this);
+        chip.setBackground(Ui.ripple(this, Ui.tonal, 20));
+        chip.setPadding(dp(12), 0, dp(16), 0);
+        chip.addView(Ui.icon(this, R.drawable.ic_school, Ui.onTonal), new LinearLayout.LayoutParams(dp(18), dp(18)));
+        TextView label = Ui.text(this, countdown(), 14, Ui.onTonal, true);
+        label.setPadding(dp(8), 0, 0, 0);
+        chip.addView(label);
+        Ui.tap(chip, this::askExam);
+        row.addView(chip, new LinearLayout.LayoutParams(-2, dp(48)));
         root.addView(row);
     }
 
-    private void today() {
-        Data.Usage u = Data.usageToday(this);
-        List<Data.Event> events = Data.eventsToday(this);
-        long reels = u.reelMinutes();
+    private static String greeting() {
+        int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        return h < 5 ? "Time to sleep" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+    }
+
+    private String countdown() {
+        String exam = Data.prefs(this).getString("exam", "");
+        if (exam.isEmpty()) return "Set GATE date";
+        long days = ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(exam));
+        return days > 1 ? "GATE in " + days + " days" : days == 1 ? "GATE tomorrow"
+                : days == 0 ? "GATE today" : "Set GATE date";
+    }
+
+    private void accessPage() {
+        LinearLayout c = card("One permission needed");
+        c.addView(text("Mentor needs usage access to measure your screen time. The numbers stay on your phone.",
+                15, Ui.muted), Ui.top(this, 6));
+        c.addView(Ui.button(this, "Open usage access", true, this::openUsageAccess), Ui.top(this, 18));
+        updateBox = box();
+    }
+
+    private void todayPage() {
+        updateBox = box();
+        LinearLayout hero = card(null);
+        ring = new RingView(this);
+        hero.addView(ring);
+        verdict = Ui.text(this, "Reading your screen time…", 16, Ui.muted, true);
+        verdict.setGravity(Gravity.CENTER);
+        hero.addView(verdict, Ui.top(this, 14));
+        LinearLayout stats = Ui.row(this);
+        youtube = stat(stats, "YouTube");
+        total = stat(stats, "Screen time");
+        hero.addView(stats, Ui.top(this, 14));
+
+        guardCard = Ui.row(this);
+        guardCard.setPadding(dp(20), dp(16), dp(16), dp(16));
+        guardCard.addView(Ui.icon(this, R.drawable.ic_shield, Ui.primary), new LinearLayout.LayoutParams(dp(24), dp(24)));
+        LinearLayout words = Ui.column(this);
+        words.setPadding(dp(16), 0, dp(8), 0);
+        words.addView(Ui.text(this, "Focus guard", 16, Ui.ink, true));
+        guardNote = text("", 14, Ui.muted);
+        words.addView(guardNote);
+        guardCard.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        guardSwitch = new Switch(this);
+        guardSwitch.setClickable(false);
+        guardSwitch.setFocusable(false);
+        guardCard.addView(guardSwitch);
+        Ui.tap(guardCard, this::toggleGuard);
+        root.addView(guardCard, Ui.top(this, 12));
+
+        planBox = section("Today's plan");
+        appsBox = section("Most used");
+
+        LinearLayout coach = card("Claude mentor");
+        coach.addView(text("Send today's numbers and get tomorrow's goals.", 14, Ui.muted), Ui.top(this, 2));
+        coach.addView(Ui.button(this, "Send report to Claude", true, this::share), Ui.top(this, 16));
+        coach.addView(Ui.button(this, "Open daily tracker", false, this::openTracker), Ui.top(this, 8));
+    }
+
+    private void historyPage() {
+        LinearLayout c = card("Reel minutes");
+        c.addView(text("Tap a day to see it. The dashed line is your " + Data.limit(this) + " minute limit.",
+                14, Ui.muted), Ui.top(this, 2));
+        chart = new ChartView(this, day -> {
+            selectedDay = day;
+            updateHistory();
+        });
+        c.addView(chart, Ui.top(this, 12));
+        dayBox = section(null);
+        summaryBox = section("This week");
+    }
+
+    private void settingsPage() {
+        LinearLayout goals = section("Goals");
+        String exam = Data.prefs(this).getString("exam", "");
+        setting(goals, R.drawable.ic_timer, "Daily reel limit", Data.limit(this) + " minutes", this::askLimit);
+        setting(goals, R.drawable.ic_school, "GATE exam date", exam.isEmpty() ? "Not set"
+                : new SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH).format(java.sql.Date.valueOf(exam)), this::askExam);
+        setting(goals, R.drawable.ic_link, "Daily tracker link",
+                tracker().isEmpty() ? "Not set" : "Saved", this::askTracker);
+
+        LinearLayout allow = section("Permissions");
+        setting(allow, R.drawable.ic_chart, "Usage access", "On", this::openUsageAccess);
+        setting(allow, R.drawable.ic_layers, "Study screen over reel apps",
+                Settings.canDrawOverlays(this) ? "On" : "Off. Tap to allow",
+                () -> open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, self()), appInfo()));
+        setting(allow, R.drawable.ic_event, "Calendar",
+                granted(Manifest.permission.READ_CALENDAR) ? "On" : "Off. Tap to allow", this::allowCalendar);
+        boolean notify = getSystemService(android.app.NotificationManager.class).areNotificationsEnabled();
+        setting(allow, R.drawable.ic_bell, "Notifications", notify ? "On" : "Off. Tap to allow",
+                () -> open(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()), appInfo()));
+        setting(allow, R.drawable.ic_battery, "Battery", "Allow background use so the guard keeps running",
+                () -> open(appInfo()));
+        updateBox = box();
+    }
+
+    // ---- updating the open page in place ----
+
+    private void updatePage() {
+        if (ring == null) return;
+        boolean on = GuardService.running;
+        guardSwitch.setChecked(on);
+        guardNote.setText(on ? "On. Warns you about reels" : "Off. Tap to turn on");
+        guardCard.setContentDescription("Focus guard, " + (on ? "on" : "off"));
+        guardCard.setBackground(Ui.ripple(this, on ? Ui.tonal : Ui.card, 28));
+        if (usage == null) return;
+
+        long reels = usage.reelMinutes();
         int limit = Data.limit(this);
+        ring.set(reels, limit);
+        verdict.setText(reels >= limit ? "Over your limit. Put it down."
+                : reels >= limit * .75f ? "Close to your limit" : "You're on track");
+        verdict.setTextColor(Ui.level(reels, limit));
+        youtube.setText(duration(usage.minutes(Data.YOUTUBE)));
+        total.setText(duration(usage.totalMinutes()));
+        fill(planBox, planKey(), this::showPlan);
+        fill(appsBox, top(usage, 5).toString(), () -> showApps(appsBox, usage, 5));
+    }
 
-        if (latest > Updater.installedVersion(this)) updateCard();
+    /** Rebuilds a list only when what it shows has changed, so taps are never interrupted. */
+    private void fill(LinearLayout box, String key, Runnable build) {
+        if (key.equals(box.getTag())) return;
+        box.setTag(key);
+        box.removeAllViews();
+        build.run();
+    }
 
-        LinearLayout ring = card(null);
-        ring.addView(new RingView(this, reels, limit), new LinearLayout.LayoutParams(-1, -2));
-        String verdict = reels >= limit ? "Over your limit. Put it down."
-                : reels * 4 >= limit * 3L ? "Close to your limit." : "You're on track.";
-        TextView v = Ui.text(this, verdict, 15, Ui.level(reels, limit), true);
-        v.setGravity(Gravity.CENTER);
-        ring.addView(v);
-        LinearLayout stats = new LinearLayout(this);
-        stats.addView(stat(u.minutes(Data.YOUTUBE) + " min", "YouTube"));
-        stats.addView(stat(duration(u.totalMinutes()), "Screen time"));
-        ring.addView(stats, Ui.top(this, 10));
-        ring.addView(button(GuardService.running ? "Stop focus guard" : "Start focus guard",
-                !GuardService.running, this::toggleGuard), Ui.top(this, 14));
+    private String planKey() {
+        long now = System.currentTimeMillis();
+        StringBuilder s = new StringBuilder().append(granted(Manifest.permission.READ_CALENDAR));
+        for (Data.Event e : events) {
+            s.append('|').append(e.id).append(e.title).append(e.begin).append(e.begin <= now).append(e.end <= now);
+        }
+        return s.toString();
+    }
 
-        LinearLayout plan = card("Today's plan");
-        if (events.isEmpty()) plan.addView(text("No events, or calendar access is off.", 14, Ui.MUTED));
+    private void showPlan() {
+        if (!granted(Manifest.permission.READ_CALENDAR)) {
+            planBox.addView(text("Calendar access is off.", 14, Ui.muted));
+            planBox.addView(Ui.button(this, "Allow calendar", false, this::allowCalendar), Ui.top(this, 12));
+            return;
+        }
+        if (events.isEmpty()) {
+            planBox.addView(text("Nothing scheduled today.", 14, Ui.muted));
+            planBox.addView(Ui.button(this, "Open calendar", false, this::openCalendar), Ui.top(this, 12));
+            return;
+        }
         long now = System.currentTimeMillis();
         SimpleDateFormat time = new SimpleDateFormat("HH:mm", Locale.ENGLISH);
         for (Data.Event e : events) {
-            boolean live = e.begin <= now && now < e.end;
-            boolean past = e.end <= now;
-            LinearLayout row = new LinearLayout(this);
-            row.setPadding(dp(10), dp(8), dp(10), dp(8));
-            if (live) row.setBackground(Ui.round(this, Ui.RAISED, 12));
-            TextView at = text(time.format(new Date(e.begin)), 14, live ? Ui.ACCENT : Ui.MUTED);
-            row.addView(at, new LinearLayout.LayoutParams(dp(58), -2));
-            row.addView(Ui.text(this, e.title, 15, past ? Ui.MUTED : Ui.INK, live),
-                    new LinearLayout.LayoutParams(0, -2, 1));
-            plan.addView(row);
+            boolean live = e.begin <= now && now < e.end, past = e.end <= now;
+            LinearLayout row = listRow();
+            if (live) row.setBackground(Ui.ripple(this, Ui.tonal, 16));
+            int color = live ? Ui.onTonal : past ? Ui.muted : Ui.ink;
+            row.addView(Ui.text(this, time.format(new Date(e.begin)), 14, live ? Ui.onTonal : Ui.muted, true),
+                    new LinearLayout.LayoutParams(dp(56), -2));
+            LinearLayout words = Ui.column(this);
+            words.addView(Ui.text(this, e.title, 16, color, live));
+            words.addView(text(live ? "Now, until " + time.format(new Date(e.end))
+                    : past ? "Finished" : "Until " + time.format(new Date(e.end)), 13, live ? Ui.onTonal : Ui.muted));
+            row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            Ui.tap(row, () -> openEvent(e));
+            planBox.addView(row);
         }
-
-        LinearLayout apps = card("Most used");
-        u.millis.entrySet().stream()
-                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
-                .limit(5)
-                .forEach(x -> apps.addView(appRow(x.getKey(), x.getValue() / 60000), Ui.top(this, 6)));
-
-        LinearLayout coach = card("Claude mentor");
-        coach.addView(button("Send today's report to Claude", true, () -> share(report(u, events))),
-                Ui.top(this, 6));
-        coach.addView(button("Open daily tracker", false, this::openTracker), Ui.top(this, 8));
     }
 
-    private void history() {
+    private List<Map.Entry<String, Long>> top(Data.Usage u, int count) {
+        return u.millis.entrySet().stream()
+                .map(e -> Map.entry(e.getKey(), e.getValue() / 60000))
+                .filter(e -> e.getValue() > 0)
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .limit(count)
+                .collect(Collectors.toList());
+    }
+
+    private void showApps(LinearLayout box, Data.Usage u, int count) {
+        List<Map.Entry<String, Long>> apps = top(u, count);
+        if (apps.isEmpty()) box.addView(text("No app use recorded yet.", 14, Ui.muted));
+        for (Map.Entry<String, Long> app : apps) {
+            LinearLayout row = listRow();
+            ImageView icon = new ImageView(this);
+            try {
+                icon.setImageDrawable(getPackageManager().getApplicationIcon(app.getKey()));
+            } catch (PackageManager.NameNotFoundException e) {
+                icon = Ui.icon(this, R.drawable.ic_layers, Ui.muted); // app since removed
+            }
+            row.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            LinearLayout words = Ui.column(this);
+            words.setPadding(dp(16), 0, 0, 0);
+            LinearLayout line = Ui.row(this);
+            line.addView(text(Data.appName(this, app.getKey()), 16, Ui.ink), new LinearLayout.LayoutParams(0, -2, 1));
+            line.addView(Ui.text(this, duration(app.getValue()), 14, Ui.muted, true));
+            words.addView(line);
+            float share = app.getValue() / (float) apps.get(0).getValue();
+            LinearLayout track = new LinearLayout(this);
+            track.setBackground(Ui.round(this, Ui.high, 3));
+            View fill = new View(this);
+            fill.setBackground(Ui.round(this, Ui.primary, 3));
+            track.addView(fill, new LinearLayout.LayoutParams(0, dp(6), share));
+            track.addView(new View(this), new LinearLayout.LayoutParams(0, dp(6), 1 - share));
+            words.addView(track, Ui.top(this, 6));
+            row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            Ui.tap(row, () -> open(new Intent(Settings.ACTION_APP_USAGE_SETTINGS)
+                            .putExtra(Intent.EXTRA_PACKAGE_NAME, app.getKey()),
+                    new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + app.getKey()))));
+            box.addView(row);
+        }
+    }
+
+    private void updateHistory() {
+        if (chart == null || week == null) return;
         int limit = Data.limit(this);
-        LinearLayout c = card("Reel minutes, last 7 days");
-        c.addView(new ChartView(this, dayNames, dayReels, dayTotal, limit), Ui.top(this, 8));
-        c.addView(text("Dashed line: your " + limit + " minute limit", 12, Ui.MUTED));
+        chart.set(week, limit, selectedDay);
+
+        Data.Day day = week[selectedDay];
+        dayBox.removeAllViews();
+        dayBox.addView(Ui.text(this, selectedDay == 0 ? "Today"
+                : new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(new Date(day.start)), 16, Ui.ink, true));
+        if (day.hasData()) {
+            LinearLayout stats = Ui.row(this);
+            TextView reels = stat(stats, "Reels");
+            reels.setText(duration(day.usage.reelMinutes()));
+            reels.setTextColor(Ui.level(day.usage.reelMinutes(), limit));
+            stat(stats, "Screen time").setText(duration(day.usage.totalMinutes()));
+            dayBox.addView(stats, Ui.top(this, 12));
+            LinearLayout apps = Ui.column(this);
+            showApps(apps, day.usage, 3);
+            dayBox.addView(apps, Ui.top(this, 8));
+        } else {
+            dayBox.addView(text("Your phone has no record of this day.", 14, Ui.muted), Ui.top(this, 4));
+        }
 
         long sum = 0;
         int days = 0, over = 0;
-        for (int i = 0; i < 7; i++) {
-            if (dayTotal[i] == 0) continue;
+        for (Data.Day d : week) {
+            if (!d.hasData()) continue;
             days++;
-            sum += dayReels[i];
-            if (dayReels[i] > limit) over++;
+            sum += d.usage.reelMinutes();
+            if (d.usage.reelMinutes() >= limit) over++;
         }
-        LinearLayout s = card("Summary");
-        LinearLayout stats = new LinearLayout(this);
-        stats.addView(stat(days == 0 ? "–" : sum / days + " min", "Daily average"));
-        stats.addView(stat(days == 0 ? "–" : over + " of " + days, "Days over limit"));
-        s.addView(stats, Ui.top(this, 6));
-        s.addView(text("Days your phone has no record of are left out.", 12, Ui.MUTED));
+        summaryBox.removeAllViews();
+        LinearLayout stats = Ui.row(this);
+        stat(stats, "Daily average").setText(days == 0 ? "–" : duration(sum / days));
+        stat(stats, "Days at or over limit").setText(days == 0 ? "–" : over + " of " + days);
+        summaryBox.addView(stats);
     }
 
-    private void settings() {
-        LinearLayout goals = card("Goals");
-        setting(goals, "Daily reel limit", Data.limit(this) + " min", this::askLimit);
-        String exam = Data.prefs(this).getString("exam", "");
-        setting(goals, "GATE exam date", exam.isEmpty() ? "Not set" : exam, this::askExam);
-        setting(goals, "Daily tracker link",
-                getPreferences(MODE_PRIVATE).getString("tracker", "").isEmpty() ? "Not set" : "Saved",
-                this::askTracker);
-
-        LinearLayout access = card("Permissions");
-        Intent app = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + getPackageName()));
-        setting(access, "Usage access", "On",
-                () -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
-        setting(access, "Study screen over reel apps", Settings.canDrawOverlays(this) ? "On" : "Off",
-                () -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName()))));
-        setting(access, "Calendar", granted(Manifest.permission.READ_CALENDAR) ? "On" : "Off",
-                () -> startActivity(app));
-        setting(access, "Battery and notifications", "Open", () -> startActivity(app));
-
-        updateCard();
+    private void showUpdate() {
+        if (updateBox == null) return;
+        updateBox.removeAllViews();
+        boolean available = latest > Updater.installedVersion(this);
+        if (tab == 0 && access && !available) return;
+        LinearLayout c = Ui.column(this);
+        c.setPadding(dp(20), dp(18), dp(20), dp(20));
+        c.setBackground(Ui.round(this, available ? Ui.tonal : Ui.card, 28));
+        LinearLayout row = Ui.row(this);
+        row.addView(Ui.icon(this, R.drawable.ic_update, available ? Ui.onTonal : Ui.muted),
+                new LinearLayout.LayoutParams(dp(24), dp(24)));
+        LinearLayout words = Ui.column(this);
+        words.setPadding(dp(16), 0, 0, 0);
+        words.addView(Ui.text(this, available ? "Update ready" : "Mentor " + versionName(), 16,
+                available ? Ui.onTonal : Ui.ink, true));
+        words.addView(text(updateNote, 14, available ? Ui.onTonal : Ui.muted));
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(row);
+        Button b = Ui.button(this, updating ? "Please wait…" : available ? "Install update" : "Check for updates",
+                available, available ? this::startUpdate : this::checkForUpdate);
+        b.setEnabled(!updating);
+        b.setAlpha(updating ? .6f : 1);
+        c.addView(b, Ui.top(this, 16));
+        updateBox.addView(c);
     }
 
     // ---- pieces ----
 
     private LinearLayout card(String title) {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(18), dp(16), dp(18), dp(18));
-        c.setBackground(Ui.round(this, Ui.CARD, 22));
-        root.addView(c, Ui.top(this, 14));
-        if (title != null) c.addView(Ui.text(this, title, 15, Ui.MUTED, true));
+        LinearLayout c = Ui.column(this);
+        c.setPadding(dp(20), dp(20), dp(20), dp(20));
+        c.setBackground(Ui.round(this, Ui.card, 28));
+        root.addView(c, Ui.top(this, 12));
+        if (title != null) c.addView(Ui.text(this, title, 16, Ui.ink, true));
         return c;
     }
 
-    private View stat(String value, String label) {
-        LinearLayout s = new LinearLayout(this);
-        s.setOrientation(LinearLayout.VERTICAL);
-        s.setGravity(Gravity.CENTER);
-        s.addView(Ui.text(this, value, 19, Ui.INK, true));
-        s.addView(text(label, 12, Ui.MUTED));
-        s.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        return s;
+    /** A card whose contents can be replaced without touching its title. */
+    private LinearLayout section(String title) {
+        LinearLayout content = Ui.column(this);
+        card(title).addView(content, Ui.top(this, title == null ? 0 : 8));
+        return content;
     }
 
-    private View appRow(String pkg, long minutes) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView icon = new ImageView(this);
-        try {
-            icon.setImageDrawable(getPackageManager().getApplicationIcon(pkg));
-        } catch (PackageManager.NameNotFoundException e) {
-            icon.setImageResource(R.drawable.ic_stat);
-        }
-        row.addView(icon, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        TextView name = text(Data.appName(this, pkg), 15, Ui.INK);
-        name.setPadding(dp(12), 0, 0, 0);
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(text(duration(minutes), 14, Ui.MUTED));
+    private LinearLayout box() {
+        LinearLayout b = Ui.column(this);
+        root.addView(b, Ui.top(this, 12));
+        return b;
+    }
+
+    private LinearLayout listRow() {
+        LinearLayout row = Ui.row(this);
+        row.setMinimumHeight(dp(60));
+        row.setPadding(dp(10), dp(8), dp(10), dp(8));
+        row.setBackground(Ui.ripple(this, Ui.card, 16));
         return row;
     }
 
-    private void setting(LinearLayout parent, String label, String value, Runnable action) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(48));
-        row.addView(text(label, 15, Ui.INK), new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(text(value + "  ›", 14, Ui.ACCENT));
-        row.setOnClickListener(v -> action.run());
-        parent.addView(row);
+    private TextView stat(LinearLayout parent, String label) {
+        LinearLayout s = Ui.column(this);
+        s.setGravity(Gravity.CENTER);
+        s.setPadding(dp(8), dp(12), dp(8), dp(12));
+        s.setBackground(Ui.round(this, Ui.high, 20));
+        TextView value = Ui.text(this, "–", 20, Ui.ink, true);
+        s.addView(value);
+        s.addView(text(label, 13, Ui.muted));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+        if (parent.getChildCount() > 0) p.leftMargin = dp(8);
+        parent.addView(s, p);
+        return value;
     }
 
-    private void updateCard() {
-        LinearLayout c = card("App version " + Updater.installedVersion(this));
-        c.addView(text(updateNote, 14, Ui.INK));
-        boolean available = latest > Updater.installedVersion(this);
-        c.addView(button(available ? "Install update" : "Check for updates", available,
-                available ? this::startUpdate : this::checkForUpdate), Ui.top(this, 10));
+    private void setting(LinearLayout parent, int icon, String label, String value, Runnable action) {
+        LinearLayout row = listRow();
+        row.addView(Ui.icon(this, icon, Ui.primary), new LinearLayout.LayoutParams(dp(24), dp(24)));
+        LinearLayout words = Ui.column(this);
+        words.setPadding(dp(16), 0, 0, 0);
+        words.addView(text(label, 16, Ui.ink));
+        words.addView(text(value, 14, Ui.muted));
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        Ui.tap(row, action);
+        parent.addView(row);
     }
 
     private TextView text(String s, int sp, int color) {
         return Ui.text(this, s, sp, color, false);
-    }
-
-    private android.widget.Button button(String label, boolean primary, Runnable action) {
-        return Ui.button(this, label, primary, action);
     }
 
     private int dp(int v) {
@@ -343,53 +606,143 @@ public class MainActivity extends Activity {
         return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
 
+    private void say(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ---- links ----
+
+    /** Opens the first choice this phone supports, or says so instead of doing nothing. */
+    private void open(Intent... choices) {
+        for (Intent i : choices) {
+            try {
+                startActivity(i);
+                return;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                Log.w("Mentor", "Cannot open " + i.getAction(), e);
+            }
+        }
+        say("Your phone has no app for this");
+    }
+
+    private Uri self() {
+        return Uri.parse("package:" + getPackageName());
+    }
+
+    private Intent appInfo() {
+        return new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self());
+    }
+
+    private void openUsageAccess() {
+        open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS), appInfo());
+    }
+
+    private void openCalendar() {
+        Uri day = ContentUris.withAppendedId(
+                CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build(), System.currentTimeMillis());
+        open(new Intent(Intent.ACTION_VIEW, day),
+                Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR));
+    }
+
+    private void openEvent(Data.Event e) {
+        open(new Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, e.id))
+                        .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, e.begin)
+                        .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, e.end),
+                Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR));
+    }
+
+    private void allowCalendar() {
+        if (shouldShowRequestPermissionRationale(Manifest.permission.READ_CALENDAR)) {
+            requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1);
+        } else {
+            open(appInfo());
+        }
+    }
+
+    private String tracker() {
+        return getPreferences(MODE_PRIVATE).getString("tracker", "");
+    }
+
+    private void openTracker() {
+        if (tracker().isEmpty()) askTracker();
+        else open(new Intent(Intent.ACTION_VIEW, Uri.parse(tracker())));
+    }
+
+    private void share() {
+        if (usage == null) {
+            say("Still reading your screen time. Try again in a moment.");
+            return;
+        }
+        String day = LocalDate.now().toString();
+        StringBuilder s = new StringBuilder("Mentor report " + day + "\n")
+                .append("Reel apps: ").append(usage.reelMinutes()).append(" min (limit ")
+                .append(Data.limit(this)).append(")\n")
+                .append("YouTube: ").append(usage.minutes(Data.YOUTUBE)).append(" min\n")
+                .append("Total screen: ").append(usage.totalMinutes()).append(" min\n")
+                .append("Calendar:\n");
+        for (Data.Event e : events) s.append("- ").append(e.title).append('\n');
+        s.append("Act as my ECE and GATE mentor. Tell me what went wrong and tomorrow's top two goals.");
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "Mentor report " + day)
+                .putExtra(Intent.EXTRA_TEXT, s.toString());
+        open(Intent.createChooser(send, "Send to Claude or save to Drive"));
+    }
+
     // ---- actions ----
 
     private void toggleGuard() {
+        boolean on = !GuardService.running;
         Intent i = new Intent(this, GuardService.class);
-        Data.prefs(this).edit().putBoolean("guard", !GuardService.running).apply();
-        if (GuardService.running) {
-            stopService(i);
-            GuardService.running = false;
-        } else {
-            startForegroundService(i);
-            GuardService.running = true;
-        }
-        render();
-    }
-
-    private void loadHistory() {
-        Calendar day = Calendar.getInstance();
-        day.setTimeInMillis(Data.startOfDay());
-        SimpleDateFormat name = new SimpleDateFormat("EEE d", Locale.ENGLISH);
-        long end = System.currentTimeMillis();
-        for (int i = 0; i < 7; i++) {
-            long start = day.getTimeInMillis();
-            Data.Usage u = Data.usage(this, start, end);
-            dayNames[i] = name.format(new Date(start));
-            dayReels[i] = u.reelMinutes();
-            dayTotal[i] = u.totalMinutes();
-            end = start;
-            day.add(Calendar.DAY_OF_MONTH, -1);
-        }
+        if (on) startForegroundService(i);
+        else stopService(i);
+        GuardService.running = on;
+        Data.prefs(this).edit().putBoolean("guard", on).apply();
+        updatePage();
     }
 
     private void askLimit() {
-        EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        input.setText(String.valueOf(Data.limit(this)));
-        new AlertDialog.Builder(this)
-                .setTitle("Daily reel limit (minutes)")
-                .setView(input)
-                .setPositiveButton("Save", (d, w) -> {
-                    String s = input.getText().toString().trim();
-                    if (s.matches("[1-9][0-9]{0,2}")) {
-                        Data.prefs(this).edit().putInt("limit", Integer.parseInt(s)).apply();
-                        render();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+        int now = Data.limit(this);
+        LinearLayout body = Ui.column(this);
+        TextView value = Ui.text(this, now + " min", 44, Ui.primary, false);
+        value.setGravity(Gravity.CENTER);
+        body.addView(value);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(Math.max(180, now) / 5 - 1);
+        bar.setProgress(Math.max(0, Math.round(now / 5f) - 1));
+        bar.setProgressTintList(ColorStateList.valueOf(Ui.primary));
+        bar.setThumbTintList(ColorStateList.valueOf(Ui.primary));
+        bar.setContentDescription("Daily reel limit");
+        int[] chosen = {now};
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar b, int progress, boolean fromUser) {
+                chosen[0] = (progress + 1) * 5;
+                value.setText(chosen[0] + " min");
+                if (fromUser) b.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar b) { }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar b) { }
+        });
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(48));
+        p.topMargin = dp(8);
+        body.addView(bar, p);
+        Ui.sheet(this, "Daily reel limit", body, "Save", () -> {
+            Data.prefs(this).edit().putInt("limit", chosen[0]).apply();
+            showPage(false);
+            return true;
+        });
     }
 
     private void askExam() {
@@ -397,56 +750,31 @@ public class MainActivity extends Activity {
         LocalDate start = saved.isEmpty() ? LocalDate.now() : LocalDate.parse(saved);
         new DatePickerDialog(this, (picker, y, m, d) -> {
             Data.prefs(this).edit().putString("exam", LocalDate.of(y, m + 1, d).toString()).apply();
-            render();
+            showPage(false);
         }, start.getYear(), start.getMonthValue() - 1, start.getDayOfMonth()).show();
-    }
-
-    private void openTracker() {
-        String url = getPreferences(MODE_PRIVATE).getString("tracker", "");
-        if (url.isEmpty()) {
-            askTracker();
-        } else {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        }
     }
 
     private void askTracker() {
         EditText input = new EditText(this);
         input.setHint("https://…");
-        input.setText(getPreferences(MODE_PRIVATE).getString("tracker", ""));
-        new AlertDialog.Builder(this)
-                .setTitle("Paste your tracker link")
-                .setView(input)
-                .setPositiveButton("Save", (d, w) -> {
-                    String url = input.getText().toString().trim();
-                    if (url.startsWith("https://")) {
-                        getPreferences(MODE_PRIVATE).edit().putString("tracker", url).apply();
-                        render();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private String report(Data.Usage u, List<Data.Event> events) {
-        String day = new SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(new Date());
-        StringBuilder s = new StringBuilder("Mentor report " + day + "\n")
-                .append("Reel apps: ").append(u.reelMinutes()).append(" min (limit ")
-                .append(Data.limit(this)).append(")\n")
-                .append("YouTube: ").append(u.minutes(Data.YOUTUBE)).append(" min\n")
-                .append("Total screen: ").append(u.totalMinutes()).append(" min\n")
-                .append("Calendar:\n");
-        for (Data.Event e : events) s.append("- ").append(e.title).append('\n');
-        s.append("Act as my ECE and GATE mentor. Tell me what went wrong and tomorrow's top two goals.");
-        return s.toString();
-    }
-
-    private void share(String body) {
-        Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType("text/plain");
-        send.putExtra(Intent.EXTRA_SUBJECT, body.substring(0, body.indexOf('\n')));
-        send.putExtra(Intent.EXTRA_TEXT, body);
-        startActivity(Intent.createChooser(send, "Send to Claude or save to Drive"));
+        input.setText(tracker());
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setTextColor(Ui.ink);
+        input.setHintTextColor(Ui.muted);
+        input.setBackground(Ui.round(this, Ui.high, 16));
+        input.setPadding(dp(16), dp(16), dp(16), dp(16));
+        Ui.sheet(this, "Daily tracker link", input, "Save", () -> {
+            Uri url = Uri.parse(input.getText().toString().trim());
+            if (!"https".equals(url.getScheme()) || url.getHost() == null || url.getHost().isEmpty()) {
+                input.setError("Paste the full link, starting with https://");
+                return false;
+            }
+            getPreferences(MODE_PRIVATE).edit().putString("tracker", url.toString()).apply();
+            say("Tracker link saved");
+            showPage(false);
+            return true;
+        });
     }
 
     // ---- updates ----
@@ -455,27 +783,32 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (!Updater.ACTION_STATUS.equals(intent.getAction())) return;
+        updating = false;
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            startActivity(intent.getParcelableExtra(Intent.EXTRA_INTENT));
+            updateNote = "Confirm the install to finish";
+            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) open(confirm);
+        } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+            updateNote = "Update cancelled";
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
-            updateNote = "Update not installed: "
-                    + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            updateNote = "Not installed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         }
-        updating = false;
+        showUpdate();
     }
 
     private void checkForUpdate() {
-        updateNote = "Checking for updates…";
+        note("Checking for updates…");
         new Thread(() -> {
             try {
                 long v = Updater.latestVersion();
                 handler.post(() -> {
                     latest = v;
-                    updateNote = v > Updater.installedVersion(this) ? "Update available" : "Up to date";
+                    note(v > Updater.installedVersion(this) ? "Tap to install the new version" : "Up to date");
                 });
             } catch (IOException | NumberFormatException e) {
-                handler.post(() -> updateNote = "Could not check for updates");
+                Log.w("Mentor", "Update check failed", e);
+                handler.post(() -> note("Could not check. Is the internet on?"));
             }
         }).start();
     }
@@ -483,17 +816,22 @@ public class MainActivity extends Activity {
     private void startUpdate() {
         if (updating) return;
         updating = true;
-        updateNote = "Downloading…";
-        render();
+        note("Downloading…");
         new Thread(() -> {
             try {
                 Updater.install(this);
             } catch (IOException | RuntimeException e) {
+                Log.w("Mentor", "Update failed", e);
                 handler.post(() -> {
                     updating = false;
-                    updateNote = "Update failed: " + e.getMessage();
+                    note("Update failed: " + e.getMessage());
                 });
             }
         }).start();
+    }
+
+    private void note(String message) {
+        updateNote = message;
+        showUpdate();
     }
 }
