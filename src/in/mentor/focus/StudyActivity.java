@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.Gravity;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -18,27 +17,18 @@ public class StudyActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
-        root.setBackgroundColor(0xFF0E141B);
+        root.setBackgroundColor(Ui.BG);
         int pad = Math.round(32 * getResources().getDisplayMetrics().density);
         root.setPadding(pad, pad, pad, pad);
         root.addView(text("This is study time.", 28));
         root.addView(text(getIntent().getStringExtra("event"), 16));
 
-        Button home = new Button(this);
-        home.setText("Close and go back to work");
-        home.setAllCaps(false);
-        home.setOnClickListener(v -> goHome());
-        root.addView(home);
-
-        Button snooze = new Button(this);
-        snooze.setText("I need 5 minutes");
-        snooze.setAllCaps(false);
-        snooze.setOnClickListener(v -> {
+        root.addView(Ui.button(this, "Close and go back to work", true, this::goHome), Ui.top(this, 12));
+        root.addView(Ui.button(this, "I need 5 minutes", false, () -> {
             Data.prefs(this).edit()
                     .putLong("snoozeUntil", System.currentTimeMillis() + SNOOZE_MS).apply();
             finish();
-        });
-        root.addView(snooze);
+        }), Ui.top(this, 10));
         setContentView(root);
     }
 
