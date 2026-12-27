@@ -9,6 +9,7 @@ import android.content.ContentUris;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
@@ -23,6 +24,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -40,9 +42,12 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
@@ -74,7 +79,7 @@ public class MainActivity extends Activity {
 
     // Views of the visible page that change while it is open. Null on other pages.
     private RingView ring;
-    private TextView verdict, youtube, total, guardTitle, guardNote;
+    private TextView verdict, youtube, total, streakText, guardTitle, guardNote;
     private LinearLayout hero, guardCard, planBox, appsBox, summaryBox, dayBox, updateBox, trackBox, goalsBox;
     private ImageView guardIcon;
     private TrackPage trackPage;
@@ -268,6 +273,7 @@ public class MainActivity extends Activity {
                 handler.post(() -> {
                     week = w;
                     guarded(() -> {
+                        updatePage();
                         updateHistory();
                         if (chart != null) chart.animateIn();
                     });
@@ -422,6 +428,7 @@ public class MainActivity extends Activity {
         LinearLayout stats = Ui.row(this);
         youtube = stat(stats, "YouTube");
         total = stat(stats, "Screen time");
+        streakText = stat(stats, "Under limit");
         hero.addView(stats, Ui.top(this, 16));
 
         LinearLayout tiles = Ui.row(this);
@@ -623,6 +630,7 @@ public class MainActivity extends Activity {
         setting(goals, R.drawable.ic_timer, "Daily reel limit", Data.limit(this) + " minutes", this::askLimit);
         setting(goals, R.drawable.ic_school, "GATE exam date", exam.isEmpty() ? "Not set"
                 : new SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH).format(java.sql.Date.valueOf(exam)), this::askExam);
+        setting(goals, R.drawable.ic_layers, "Apps that count as reels", reelNames(), this::askReels);
         Ui.group(goals);
 
         LinearLayout allow = list("Permissions");
@@ -673,6 +681,10 @@ public class MainActivity extends Activity {
         hero.setBackground(Ui.round(this, ok ? Ui.mix(Ui.card, Ui.level(reels, limit), .08f) : Ui.card, 32));
         youtube.setText(ok ? duration(usage.minutes(Data.YOUTUBE)) : "–");
         total.setText(ok ? duration(usage.totalMinutes()) : "–");
+        if (week != null) {
+            int run = Data.streak(week, limit);
+            streakText.setText(run >= week.length ? week.length + "+ days" : run == 1 ? "1 day" : run + " days");
+        }
         fill(planBox, planKey(), this::showPlan);
         fill(appsBox, ok ? top(usage, 5).toString() : WRONG, () -> {
             showApps(appsBox, usage, 5);
@@ -1148,6 +1160,66 @@ public class MainActivity extends Activity {
         Ui.sheet(this, "Daily reel limit", body, "Save", () -> {
             Data.prefs(this).edit().putInt("limit", chosen[0]).apply();
             showPage(false);
+            return true;
+        });
+    }
+
+    private String reelNames() {
+        List<String> names = Data.reelApps(this).stream().map(p -> Data.appName(this, p)).sorted()
+                .collect(Collectors.toList());
+        return names.isEmpty() ? "None chosen" : String.join(", ", names);
+    }
+
+    /** Lets the user pick which installed apps count toward the reel limit. */
+    private void askReels() {
+        Set<String> chosen = Data.reelApps(this);
+        Map<String, String> apps = new LinkedHashMap<>();
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for (ResolveInfo r : getPackageManager().queryIntentActivities(launcher, 0)) {
+            String pkg = r.activityInfo.packageName;
+            if (!pkg.equals(getPackageName())) apps.put(pkg, r.loadLabel(getPackageManager()).toString());
+        }
+        for (String pkg : chosen) apps.putIfAbsent(pkg, Data.appName(this, pkg));
+        List<Map.Entry<String, String>> sorted = new ArrayList<>(apps.entrySet());
+        sorted.sort((a, b) -> {
+            boolean ca = chosen.contains(a.getKey()), cb = chosen.contains(b.getKey());
+            if (ca != cb) return ca ? -1 : 1;
+            return a.getValue().compareToIgnoreCase(b.getValue());
+        });
+
+        LinearLayout list = Ui.column(this);
+        Set<String> picked = new HashSet<>(chosen);
+        for (Map.Entry<String, String> app : sorted) {
+            CheckBox box = new CheckBox(this);
+            box.setText(app.getValue());
+            box.setTextSize(16);
+            box.setTextColor(Ui.ink);
+            box.setButtonTintList(ColorStateList.valueOf(Ui.primary));
+            box.setMinHeight(dp(48));
+            box.setChecked(picked.contains(app.getKey()));
+            box.setOnCheckedChangeListener((b, on) -> {
+                if (on) picked.add(app.getKey());
+                else picked.remove(app.getKey());
+            });
+            list.addView(box);
+        }
+        ScrollView frame = new ScrollView(this);
+        frame.addView(list);
+        LinearLayout body = Ui.column(this);
+        body.addView(text("Time in these apps counts toward your daily limit, and the focus guard watches them.",
+                14, Ui.muted));
+        body.addView(frame, new LinearLayout.LayoutParams(-1, Math.min(dp(360),
+                getResources().getDisplayMetrics().heightPixels / 2)));
+        Ui.sheet(this, "Apps that count as reels", body, "Save", () -> {
+            if (picked.isEmpty()) {
+                say("Pick at least one app");
+                return false;
+            }
+            Data.setReelApps(this, picked);
+            usage = null;
+            week = null;
+            showPage(false);
+            read(true);
             return true;
         });
     }

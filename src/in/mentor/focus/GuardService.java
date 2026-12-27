@@ -16,7 +16,6 @@ import android.provider.Settings;
 import android.util.Log;
 
 import java.time.LocalDate;
-import java.util.Arrays;
 
 /** Watches the foreground app and warns when reels break a study block or the daily limit. */
 public class GuardService extends Service {
@@ -76,7 +75,7 @@ public class GuardService extends Service {
                 "YouTube " + u.minutes(Data.YOUTUBE) + " min · screen " + u.totalMinutes() + " min")
                 : build(LIVE, "Numbers look wrong", "Focus guard is still on"));
 
-        if (u.foreground == null || !Arrays.asList(Data.REEL_APPS).contains(u.foreground)) return;
+        if (u.foreground == null || !u.reels.contains(u.foreground)) return;
         long now = System.currentTimeMillis();
         if (now < Data.prefs(this).getLong("snoozeUntil", 0)) return;
         String study = null;

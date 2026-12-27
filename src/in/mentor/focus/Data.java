@@ -16,9 +16,12 @@ import android.provider.CalendarContract;
 
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Reads screen usage and calendar events. Nothing here leaves the phone. */
 final class Data {
@@ -35,8 +38,19 @@ final class Data {
             "com.instagram.android", "com.facebook.katana", "com.snapchat.android"};
     static final String YOUTUBE = "com.google.android.youtube";
 
+    /** The apps that count as reels: the user's own choice, or the defaults above. */
+    static Set<String> reelApps(Context c) {
+        Set<String> saved = prefs(c).getStringSet("reels", null);
+        return saved == null ? new HashSet<>(Arrays.asList(REEL_APPS)) : new HashSet<>(saved);
+    }
+
+    static void setReelApps(Context c, Set<String> apps) {
+        prefs(c).edit().putStringSet("reels", new HashSet<>(apps)).apply();
+    }
+
     static final class Usage {
         final Map<String, Long> millis = new HashMap<>();
+        Set<String> reels = new HashSet<>(Arrays.asList(REEL_APPS));
         String foreground;
         /** False when the counting broke. The figures must then not be shown or reported. */
         boolean plausible = true;
@@ -48,7 +62,7 @@ final class Data {
 
         long reelMinutes() {
             long sum = 0;
-            for (String p : REEL_APPS) {
+            for (String p : reels) {
                 Long v = millis.get(p);
                 if (v != null) sum += v;
             }
@@ -75,6 +89,18 @@ final class Data {
         boolean hasData() {
             return usage.plausible && usage.totalMinutes() > 0;
         }
+    }
+
+    /** Days in a row under the reel limit, counting back from today. A day with no record ends the run. */
+    static int streak(Day[] week, int limit) {
+        int n = 0;
+        for (int i = 0; i < week.length; i++) {
+            Day d = week[i];
+            if (i == 0 && !d.hasData()) continue; // nothing used yet today
+            if (!d.hasData() || d.usage.reelMinutes() >= limit) break;
+            n++;
+        }
+        return n;
     }
 
     /** The last seven days, newest first. Slow: call off the main thread. */
@@ -140,6 +166,7 @@ final class Data {
         }
         s.closeAll(to);
         Usage u = new Usage();
+        u.reels = reelApps(c);
         u.millis.putAll(s.millis);
         u.foreground = s.foreground;
         u.millis.remove(c.getPackageName());
