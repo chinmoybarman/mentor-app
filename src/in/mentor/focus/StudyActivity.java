@@ -39,11 +39,20 @@ public class StudyActivity extends Activity {
         TextView event = Ui.text(this, getIntent().getStringExtra("event"), 16, Ui.muted, false);
         event.setGravity(Gravity.CENTER);
         root.addView(event, Ui.top(this, 8));
+        int snoozed = snoozesToday();
+        if (snoozed > 0) {
+            TextView count = Ui.text(this, snoozed == 1 ? "You've asked for 5 minutes once today."
+                    : "You've asked for 5 minutes " + snoozed + " times today.", 14, Ui.amber, true);
+            count.setGravity(Gravity.CENTER);
+            root.addView(count, Ui.top(this, 16));
+        }
 
         root.addView(Ui.button(this, "Close it and lock in", true, this::goHome), Ui.top(this, 36));
         root.addView(Ui.button(this, "I need 5 minutes", false, () -> {
             Data.prefs(this).edit()
-                    .putLong("snoozeUntil", System.currentTimeMillis() + SNOOZE_MS).apply();
+                    .putLong("snoozeUntil", System.currentTimeMillis() + SNOOZE_MS)
+                    .putString("snoozeDay", java.time.LocalDate.now().toString())
+                    .putInt("snoozeCount", snoozesToday() + 1).apply();
             finish();
         }), Ui.top(this, 10));
         ScrollView scroll = new ScrollView(this); // keeps both buttons reachable on a short screen
@@ -51,6 +60,12 @@ public class StudyActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
+    }
+
+    /** How often the 5-minute break was taken today. */
+    private int snoozesToday() {
+        boolean today = java.time.LocalDate.now().toString().equals(Data.prefs(this).getString("snoozeDay", ""));
+        return today ? Data.prefs(this).getInt("snoozeCount", 0) : 0;
     }
 
     private void goHome() {
