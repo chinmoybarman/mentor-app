@@ -71,8 +71,9 @@ public class GuardService extends Service {
         Data.Usage u = Data.usageToday(this);
         long reels = u.reelMinutes();
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.notify(1, build(LIVE, "Reels today: " + reels + " of " + Data.limit(this) + " min",
-                "YouTube " + u.minutes(Data.YOUTUBE) + " min · screen " + u.totalMinutes() + " min"));
+        nm.notify(1, u.plausible ? build(LIVE, "Reels today: " + reels + " of " + Data.limit(this) + " min",
+                "YouTube " + u.minutes(Data.YOUTUBE) + " min · screen " + u.totalMinutes() + " min")
+                : build(LIVE, "Numbers look wrong", "Focus guard is still on"));
 
         if (u.foreground == null || !Arrays.asList(Data.REEL_APPS).contains(u.foreground)) return;
         long now = System.currentTimeMillis();
@@ -92,8 +93,9 @@ public class GuardService extends Service {
             nm.notify(2, build(ALERT, "Close it. This is study time.", study));
             lastAlert = now;
         } else if (reels >= Data.limit(this)) {
-            nm.notify(2, build(ALERT, "Reel limit reached",
-                    reels + " minutes today. Your GATE date does not move."));
+            // A broken count still warns, so it can never switch the limit off, but gives no figure.
+            nm.notify(2, build(ALERT, "Reel limit reached", (u.plausible ? reels + " minutes today. " : "")
+                    + "Your GATE date does not move."));
             lastAlert = now;
         }
     }

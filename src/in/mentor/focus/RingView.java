@@ -30,13 +30,14 @@ final class RingView extends View {
         });
     }
 
+    /** Minutes below zero mean unknown. */
     void set(long minutes, int limit) {
         if (this.minutes == minutes && this.limit == limit) return;
         this.minutes = minutes;
         this.limit = limit;
         describe();
         if (motion != null) motion.cancel();
-        motion = ValueAnimator.ofFloat(shown, minutes);
+        motion = ValueAnimator.ofFloat(shown, Math.max(0, minutes));
         motion.setDuration(900);
         motion.setInterpolator(Ui.EASE);
         motion.addUpdateListener(a -> {
@@ -47,7 +48,7 @@ final class RingView extends View {
     }
 
     private void describe() {
-        setContentDescription(left ? remaining(minutes) + " reel minutes left. Tap for minutes used."
+        setContentDescription(minutes < 0 ? "Reel minutes not known" : left ? remaining(minutes) + " reel minutes left. Tap for minutes used."
                 : minutes + " of " + limit + " reel minutes used. Tap for minutes left.");
     }
 
@@ -97,7 +98,7 @@ final class RingView extends View {
         paint.setColor(Ui.ink);
         paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         paint.setTextSize(Ui.dp(c, 72));
-        canvas.drawText(String.valueOf(left ? remaining(shown) : Math.round(shown)),
+        canvas.drawText(minutes < 0 ? "–" : String.valueOf(left ? remaining(shown) : Math.round(shown)),
                 x, y + Ui.dp(c, 16), paint);
         paint.setColor(Ui.muted);
         paint.setTypeface(Ui.medium());

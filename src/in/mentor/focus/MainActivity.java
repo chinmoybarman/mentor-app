@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
             R.drawable.ic_chart, R.drawable.ic_settings};
     private static final long REFRESH_MS = 5000;
     private static final int ASK_WRITE = 2;
+    private static final String WRONG = "Numbers look wrong";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
@@ -464,15 +465,16 @@ public class MainActivity extends Activity {
 
         long reels = usage.reelMinutes();
         int limit = Data.limit(this);
-        ring.set(reels, limit);
-        verdict.setText(reels >= limit ? "Over your limit. Put it down."
+        boolean ok = usage.plausible;
+        ring.set(ok ? reels : -1, limit);
+        verdict.setText(!ok ? WRONG : reels >= limit ? "Over your limit. Put it down."
                 : reels >= limit * .75f ? "Close to your limit" : "You're on track");
-        verdict.setTextColor(Ui.level(reels, limit));
-        hero.setBackground(Ui.round(this, Ui.mix(Ui.card, Ui.level(reels, limit), .08f), 32));
-        youtube.setText(duration(usage.minutes(Data.YOUTUBE)));
-        total.setText(duration(usage.totalMinutes()));
+        verdict.setTextColor(ok ? Ui.level(reels, limit) : Ui.muted);
+        hero.setBackground(Ui.round(this, ok ? Ui.mix(Ui.card, Ui.level(reels, limit), .08f) : Ui.card, 32));
+        youtube.setText(ok ? duration(usage.minutes(Data.YOUTUBE)) : "–");
+        total.setText(ok ? duration(usage.totalMinutes()) : "–");
         fill(planBox, planKey(), this::showPlan);
-        fill(appsBox, top(usage, 5).toString(), () -> {
+        fill(appsBox, ok ? top(usage, 5).toString() : WRONG, () -> {
             showApps(appsBox, usage, 5);
             Ui.group(appsBox);
         });
@@ -536,9 +538,9 @@ public class MainActivity extends Activity {
     }
 
     private void showApps(LinearLayout box, Data.Usage u, int count) {
-        List<Map.Entry<String, Long>> apps = top(u, count);
+        List<Map.Entry<String, Long>> apps = u.plausible ? top(u, count) : Collections.emptyList();
         if (apps.isEmpty()) {
-            TextView none = text("No app use recorded yet.", 15, Ui.muted);
+            TextView none = text(u.plausible ? "No app use recorded yet." : WRONG, 15, Ui.muted);
             none.setPadding(dp(16), dp(18), dp(16), dp(18));
             box.addView(none);
         }
@@ -587,7 +589,7 @@ public class MainActivity extends Activity {
             showApps(apps, day.usage, 3);
             dayBox.addView(apps, Ui.top(this, 8));
         } else {
-            dayBox.addView(text("Your phone has no record of this day.", 14, Ui.muted), Ui.top(this, 4));
+            dayBox.addView(text(day.usage.plausible ? "Your phone has no record of this day." : WRONG, 14, Ui.muted), Ui.top(this, 4));
         }
 
         long sum = 0;
@@ -777,10 +779,7 @@ public class MainActivity extends Activity {
         }
         String day = LocalDate.now().toString();
         StringBuilder s = new StringBuilder("Mentor report " + day + "\n")
-                .append("Reel apps: ").append(usage.reelMinutes()).append(" min (limit ")
-                .append(Data.limit(this)).append(")\n")
-                .append("YouTube: ").append(usage.minutes(Data.YOUTUBE)).append(" min\n")
-                .append("Total screen: ").append(usage.totalMinutes()).append(" min\n")
+                .append(screenTime())
                 .append("Calendar:\n");
         for (Data.Event e : events) s.append("- ").append(e.title).append('\n');
         s.append("Act as my ECE and GATE mentor. Tell me what went wrong and tomorrow's top two goals.");
@@ -875,11 +874,16 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** Today's figures for a report, or a plain note when they cannot be true. */
+    private String screenTime() {
+        if (!usage.plausible) return "Screen time: left out, the numbers look wrong\n";
+        return "Reel apps: " + usage.reelMinutes() + " min (limit " + Data.limit(this) + ")\n"
+                + "YouTube: " + usage.minutes(Data.YOUTUBE) + " min\n"
+                + "Total screen: " + usage.totalMinutes() + " min\n";
+    }
+
     private String numbers() {
-        StringBuilder s = new StringBuilder("Reel apps: ").append(usage.reelMinutes()).append(" min (limit ")
-                .append(Data.limit(this)).append(")\n")
-                .append("YouTube: ").append(usage.minutes(Data.YOUTUBE)).append(" min\n")
-                .append("Total screen: ").append(usage.totalMinutes()).append(" min\n")
+        StringBuilder s = new StringBuilder(screenTime())
                 .append("Focus guard: ").append(GuardService.running ? "on" : "off").append('\n');
         Track day = Track.load(this, LocalDate.now(), events);
         s.append("Goals: ").append(day.done()).append(" of ").append(day.goals.size()).append(" done\n");

@@ -8,6 +8,7 @@ import java.util.Set;
 /** Turns a time-ordered stream of usage events into foreground time per app. Plain Java. */
 final class Sessions {
     static final int RESUMED = 0, PAUSED = 1, STOPPED = 2, SCREEN_OFF = 3;
+    private static final long SLACK_MS = 60000; // apps can overlap for a moment while switching
     private final long start;
 
     final Map<String, Long> millis = new HashMap<>();
@@ -58,6 +59,16 @@ final class Sessions {
     void closeAll(long time) {
         for (Map.Entry<String, Long> s : since.entrySet()) add(s.getKey(), time - s.getValue());
         since.clear();
+    }
+
+    /** False when the figures cannot be true: negative time, or more time than has passed. */
+    static boolean plausible(Map<String, Long> millis, long elapsed) {
+        long sum = 0;
+        for (long ms : millis.values()) {
+            if (ms < 0) return false;
+            sum += ms;
+        }
+        return sum <= elapsed + SLACK_MS;
     }
 
     private void add(String pkg, long ms) {

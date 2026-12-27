@@ -90,7 +90,7 @@ final class ChartView extends View {
         float base = getHeight() - Ui.dp(c, 34), height = base - Ui.dp(c, 24);
         float slot = getWidth() / (float) days.length, half = Math.min(slot * .34f, Ui.dp(c, 18));
         long max = limit;
-        for (Data.Day d : days) max = Math.max(max, d.usage.reelMinutes());
+        for (Data.Day d : days) if (d.hasData()) max = Math.max(max, d.usage.reelMinutes());
 
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTypeface(Ui.medium());

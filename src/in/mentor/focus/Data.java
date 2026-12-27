@@ -38,6 +38,8 @@ final class Data {
     static final class Usage {
         final Map<String, Long> millis = new HashMap<>();
         String foreground;
+        /** False when the counting broke. The figures must then not be shown or reported. */
+        boolean plausible = true;
 
         long minutes(String pkg) {
             Long v = millis.get(pkg);
@@ -71,7 +73,7 @@ final class Data {
 
         /** Android forgets old events, so an empty day means no record, not zero use. */
         boolean hasData() {
-            return usage.totalMinutes() > 0;
+            return usage.plausible && usage.totalMinutes() > 0;
         }
     }
 
@@ -143,6 +145,7 @@ final class Data {
         u.foreground = s.foreground;
         u.millis.remove(c.getPackageName());
         u.millis.remove(homeApp(c));
+        u.plausible = Sessions.plausible(u.millis, to - from);
         return u;
     }
 

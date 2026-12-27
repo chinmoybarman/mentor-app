@@ -1,5 +1,7 @@
 package in.mentor.focus;
 
+import java.util.Map;
+
 public class SessionsTest {
     static int failed;
 
@@ -53,6 +55,17 @@ public class SessionsTest {
         g.event(P, "ig", "Main", 21);
         g.closeAll(100);
         check("carried session ends at screen off", 20L, g.millis.get("ig"));
+
+        long min = 60000, hour = 60 * min;
+        check("normal day is plausible", true, Sessions.plausible(Map.of("ig", hour, "yt", 2 * hour), 10 * hour));
+        check("empty day is plausible", true, Sessions.plausible(Map.of(), 0));
+        check("whole period in one app is plausible", true, Sessions.plausible(Map.of("ig", hour), hour));
+        check("722 hours in a day is not", false, Sessions.plausible(Map.of("ig", 722 * hour), 24 * hour));
+        check("total above the period is not", false,
+                Sessions.plausible(Map.of("ig", 6 * hour, "yt", 6 * hour), 10 * hour));
+        check("negative time is not", false, Sessions.plausible(Map.of("ig", -1L, "yt", hour), 10 * hour));
+        check("app switches just after midnight are plausible", true,
+                Sessions.plausible(Map.of("ig", min, "yt", min), 2 * min - 500));
 
         if (failed > 0) System.exit(1);
     }
