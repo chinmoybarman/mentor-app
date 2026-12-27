@@ -16,18 +16,16 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.CalendarContract;
 import android.provider.Settings;
-import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Switch;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,8 +45,9 @@ import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 public class MainActivity extends Activity {
-    private static final String[] TABS = {"Today", "History", "Settings"};
-    private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_chart, R.drawable.ic_settings};
+    private static final String[] TABS = {"Today", "Track", "History", "Settings"};
+    private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_track,
+            R.drawable.ic_chart, R.drawable.ic_settings};
     private static final long REFRESH_MS = 5000;
     private static final int ASK_WRITE = 2;
 
@@ -66,9 +65,10 @@ public class MainActivity extends Activity {
 
     // Views of the visible page that change while it is open. Null on other pages.
     private RingView ring;
-    private TextView verdict, youtube, total, guardNote;
-    private LinearLayout guardCard, planBox, appsBox, summaryBox, dayBox, updateBox;
-    private Switch guardSwitch;
+    private TextView verdict, youtube, total, guardTitle, guardNote;
+    private LinearLayout hero, guardCard, planBox, appsBox, summaryBox, dayBox, updateBox, trackBox, goalsBox;
+    private ImageView guardIcon;
+    private TrackPage trackPage;
     private ChartView chart;
     private Button sendButton;
     private TextView sendNote;
@@ -90,21 +90,25 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Ui.load(this);
-        Ui.systemBars(getWindow(), Ui.card);
+        Ui.systemBars(getWindow(), Ui.bg);
+        trackPage = new TrackPage(this);
         if (state != null) tab = state.getInt("tab");
 
-        LinearLayout frame = Ui.column(this);
+        FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Ui.bg);
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         root = Ui.column(this);
-        root.setPadding(dp(16), dp(20), dp(16), dp(28));
+        root.setPadding(dp(16), dp(24), dp(16), dp(112)); // room for the floating bar
         scroll.addView(root);
-        frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        frame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         nav = Ui.row(this);
-        nav.setBackgroundColor(Ui.card);
-        nav.setPadding(dp(8), dp(12), dp(8), dp(12));
-        frame.addView(nav);
+        nav.setBackground(Ui.round(this, Ui.high, 34));
+        nav.setElevation(dp(6));
+        nav.setPadding(dp(8), dp(8), dp(8), dp(8));
+        FrameLayout.LayoutParams bar = new FrameLayout.LayoutParams(-1, dp(68), Gravity.BOTTOM);
+        bar.setMargins(dp(20), 0, dp(20), dp(14));
+        frame.addView(nav, bar);
         setContentView(frame);
 
         List<String> ask = new ArrayList<>();
@@ -192,14 +196,15 @@ public class MainActivity extends Activity {
         ring = null;
         chart = null;
         sendButton = null;
-        guardCard = planBox = appsBox = summaryBox = dayBox = updateBox = null;
+        hero = guardCard = planBox = appsBox = summaryBox = dayBox = updateBox = trackBox = goalsBox = null;
         root.removeAllViews();
         access = Data.hasUsageAccess(this);
         showNav(animate);
         header();
-        if (!access) accessPage();
-        else if (tab == 1) historyPage();
-        else if (tab == 2) settingsPage();
+        if (tab == 1) trackPage();
+        else if (!access) accessPage();
+        else if (tab == 2) historyPage();
+        else if (tab == 3) settingsPage();
         else todayPage();
         updatePage();
         updateHistory();
@@ -220,47 +225,34 @@ public class MainActivity extends Activity {
         for (int i = 0; i < TABS.length; i++) {
             final int index = i;
             boolean on = i == tab;
-            LinearLayout item = Ui.column(this);
-            item.setGravity(Gravity.CENTER_HORIZONTAL);
-            ImageView icon = Ui.icon(this, TAB_ICONS[i], on ? Ui.onTonal : Ui.muted);
-            icon.setPadding(dp(20), dp(4), dp(20), dp(4));
+            LinearLayout item = Ui.row(this);
+            item.setGravity(Gravity.CENTER);
+            item.setBackground(Ui.ripple(this, on ? Ui.primary : Ui.high, 26));
+            item.addView(Ui.icon(this, TAB_ICONS[i], on ? Ui.onPrimary : Ui.muted),
+                    new LinearLayout.LayoutParams(dp(24), dp(24)));
             if (on) {
-                icon.setBackground(Ui.round(this, Ui.tonal, 16));
+                TextView label = Ui.text(this, TABS[i], 14, Ui.onPrimary, true);
+                label.setSingleLine(true);
+                label.setPadding(dp(8), 0, 0, 0);
+                item.addView(label);
                 if (animate) {
-                    icon.setScaleX(.6f);
-                    icon.animate().scaleX(1).setDuration(300).setInterpolator(Ui.EASE).start();
+                    item.setScaleX(.7f);
+                    item.animate().scaleX(1).setDuration(360).setInterpolator(Ui.SPRING).start();
                 }
             }
-            item.addView(icon, new LinearLayout.LayoutParams(dp(64), dp(32)));
-            TextView label = Ui.text(this, TABS[i], 12, on ? Ui.ink : Ui.muted, true);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(0, dp(4), 0, 0);
-            item.addView(label);
             item.setSelected(on);
             item.setContentDescription(TABS[i]);
             Ui.tap(item, () -> openTab(index));
-            nav.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+            nav.addView(item, new LinearLayout.LayoutParams(0, -1, on ? 1.9f : 1));
         }
     }
 
     private void header() {
-        LinearLayout row = Ui.row(this);
-        row.setPadding(dp(4), 0, 0, dp(4));
-        LinearLayout left = Ui.column(this);
-        left.addView(Ui.text(this, tab == 0 ? greeting() : TABS[tab], 24, Ui.ink, false));
-        left.addView(text(new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(new Date()), 14, Ui.muted));
-        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
-
-        LinearLayout chip = Ui.row(this);
-        chip.setBackground(Ui.ripple(this, Ui.tonal, 20));
-        chip.setPadding(dp(12), 0, dp(16), 0);
-        chip.addView(Ui.icon(this, R.drawable.ic_school, Ui.onTonal), new LinearLayout.LayoutParams(dp(18), dp(18)));
-        TextView label = Ui.text(this, countdown(), 14, Ui.onTonal, true);
-        label.setPadding(dp(8), 0, 0, 0);
-        chip.addView(label);
-        Ui.tap(chip, this::askExam);
-        row.addView(chip, new LinearLayout.LayoutParams(-2, dp(48)));
-        root.addView(row);
+        LinearLayout words = Ui.column(this);
+        words.setPadding(dp(8), 0, 0, dp(4));
+        words.addView(text(new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(new Date()), 14, Ui.muted));
+        words.addView(Ui.text(this, tab == 0 ? greeting() : TABS[tab], 34, Ui.ink, false));
+        root.addView(words);
     }
 
     private static String greeting() {
@@ -268,12 +260,10 @@ public class MainActivity extends Activity {
         return h < 5 ? "Time to sleep" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
     }
 
-    private String countdown() {
+    /** Days until the exam, or -1 when no future date is set. */
+    private long daysLeft() {
         String exam = Data.prefs(this).getString("exam", "");
-        if (exam.isEmpty()) return "Set GATE date";
-        long days = ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(exam));
-        return days > 1 ? "GATE in " + days + " days" : days == 1 ? "GATE tomorrow"
-                : days == 0 ? "GATE today" : "Set GATE date";
+        return exam.isEmpty() ? -1 : ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(exam));
     }
 
     private void accessPage() {
@@ -284,46 +274,110 @@ public class MainActivity extends Activity {
         updateBox = box();
     }
 
+    private void trackPage() {
+        trackBox = box();
+        trackPage.show(trackBox, events);
+        trackBox.setTag(planKey());
+    }
+
     private void todayPage() {
         updateBox = box();
-        LinearLayout hero = card(null);
+        hero = card(null);
         ring = new RingView(this);
         hero.addView(ring);
-        verdict = Ui.text(this, "Reading your screen time…", 16, Ui.muted, true);
+        verdict = Ui.text(this, "Reading your screen time…", 18, Ui.muted, true);
         verdict.setGravity(Gravity.CENTER);
-        hero.addView(verdict, Ui.top(this, 14));
+        hero.addView(verdict, Ui.top(this, 12));
         LinearLayout stats = Ui.row(this);
         youtube = stat(stats, "YouTube");
         total = stat(stats, "Screen time");
-        hero.addView(stats, Ui.top(this, 14));
+        hero.addView(stats, Ui.top(this, 16));
 
-        guardCard = Ui.row(this);
-        guardCard.setPadding(dp(20), dp(16), dp(16), dp(16));
-        guardCard.addView(Ui.icon(this, R.drawable.ic_shield, Ui.primary), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        LinearLayout words = Ui.column(this);
-        words.setPadding(dp(16), 0, dp(8), 0);
-        words.addView(Ui.text(this, "Focus guard", 16, Ui.ink, true));
-        guardNote = text("", 14, Ui.muted);
-        words.addView(guardNote);
-        guardCard.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        guardSwitch = new Switch(this);
-        guardSwitch.setClickable(false);
-        guardSwitch.setFocusable(false);
-        guardCard.addView(guardSwitch);
+        LinearLayout tiles = Ui.row(this);
+        long days = daysLeft();
+        LinearLayout exam = tile(tiles);
+        exam.setBackground(Ui.ripple(this, Ui.tonal, 28));
+        exam.addView(Ui.icon(this, R.drawable.ic_school, Ui.onTonal), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        exam.addView(Ui.text(this, days > 0 ? String.valueOf(days) : days == 0 ? "Today" : "Set date",
+                days > 0 ? 34 : 24, Ui.onTonal, false), Ui.top(this, 12));
+        exam.addView(text(days == 1 ? "day to GATE" : days > 1 ? "days to GATE" : "GATE", 14, Ui.onTonal));
+        Ui.tap(exam, this::askExam);
+
+        guardCard = tile(tiles);
+        guardIcon = Ui.icon(this, R.drawable.ic_shield, Ui.primary);
+        guardCard.addView(guardIcon, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        guardTitle = Ui.text(this, "", 34, Ui.ink, false);
+        guardCard.addView(guardTitle, Ui.top(this, 12));
+        guardNote = text("Focus guard", 14, Ui.muted);
+        guardCard.addView(guardNote);
         Ui.tap(guardCard, this::toggleGuard);
-        root.addView(guardCard, Ui.top(this, 12));
+        root.addView(tiles, Ui.top(this, 10));
 
-        planBox = section("Today's plan");
-        appsBox = section("Most used");
+        goalsBox = box();
 
-        LinearLayout coach = card("Claude mentor");
-        sendNote = text("", 14, Ui.muted);
-        coach.addView(sendNote, Ui.top(this, 2));
+        planBox = list("Today's plan");
+        appsBox = list("Most used");
+
+        root.addView(Ui.label(this, "Claude mentor"), Ui.top(this, 24));
+        LinearLayout coach = card(null);
+        sendNote = text("", 15, Ui.muted);
+        coach.addView(sendNote);
         sendButton = Ui.button(this, "", true, this::sendReport);
         coach.addView(sendButton, Ui.top(this, 16));
         showSend();
-        coach.addView(Ui.button(this, "Open daily tracker", false, this::openTracker), Ui.top(this, 8));
         coach.addView(Ui.button(this, "Share in another app", false, this::share), Ui.top(this, 8));
+    }
+
+    /** Drawn once the calendar is read, because study blocks count as goals. */
+    private void showGoals() {
+        Track day = Track.load(this, LocalDate.now(), events);
+        LinearLayout goals = Ui.row(this);
+        goals.setPadding(dp(18), dp(16), dp(18), dp(16));
+        goals.setBackground(Ui.ripple(this, Ui.card, 28));
+        goals.addView(Ui.badge(this, R.drawable.ic_track));
+        LinearLayout words = Ui.column(this);
+        words.setPadding(dp(16), 0, 0, 0);
+        words.addView(Ui.text(this, day.goals.isEmpty() ? "Set today's goals"
+                : day.done() + " of " + day.goals.size() + " goals done", 16, Ui.ink, true));
+        words.addView(bar(day.goals.isEmpty() ? 0 : day.done() / (float) day.goals.size()), Ui.top(this, 8));
+        goals.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        Ui.tap(goals, () -> openTab(1));
+        goalsBox.addView(goals);
+    }
+
+    private LinearLayout tile(LinearLayout parent) {
+        LinearLayout t = Ui.column(this);
+        t.setPadding(dp(20), dp(18), dp(20), dp(18));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
+        if (parent.getChildCount() > 0) p.leftMargin = dp(10);
+        parent.addView(t, p);
+        return t;
+    }
+
+    private View bar(float share) {
+        LinearLayout track = new LinearLayout(this);
+        track.setBackground(Ui.round(this, Ui.high, 4));
+        View fill = new View(this);
+        fill.setBackground(Ui.round(this, Ui.primary, 4));
+        track.addView(fill, new LinearLayout.LayoutParams(0, dp(8), share));
+        track.addView(new View(this), new LinearLayout.LayoutParams(0, dp(8), 1 - share));
+        return track;
+    }
+
+    /** Heading plus an empty column whose rows become one grouped list. */
+    private LinearLayout list(String title) {
+        root.addView(Ui.label(this, title), Ui.top(this, 24));
+        LinearLayout rows = Ui.column(this);
+        root.addView(rows, Ui.top(this, 10));
+        return rows;
+    }
+
+    private View notice(String message, String button, Runnable action) {
+        LinearLayout n = Ui.column(this);
+        n.setPadding(dp(20), dp(18), dp(20), dp(18));
+        n.addView(text(message, 15, Ui.muted));
+        n.addView(Ui.button(this, button, false, action), Ui.top(this, 12));
+        return n;
     }
 
     private void historyPage() {
@@ -341,15 +395,14 @@ public class MainActivity extends Activity {
     }
 
     private void settingsPage() {
-        LinearLayout goals = section("Goals");
+        LinearLayout goals = list("Goals");
         String exam = Data.prefs(this).getString("exam", "");
         setting(goals, R.drawable.ic_timer, "Daily reel limit", Data.limit(this) + " minutes", this::askLimit);
         setting(goals, R.drawable.ic_school, "GATE exam date", exam.isEmpty() ? "Not set"
                 : new SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH).format(java.sql.Date.valueOf(exam)), this::askExam);
-        setting(goals, R.drawable.ic_link, "Daily tracker link",
-                tracker().isEmpty() ? "Not set" : "Saved", this::askTracker);
+        Ui.group(goals);
 
-        LinearLayout allow = section("Permissions");
+        LinearLayout allow = list("Permissions");
         setting(allow, R.drawable.ic_chart, "Usage access", "On", this::openUsageAccess);
         setting(allow, R.drawable.ic_layers, "Study screen over reel apps",
                 Settings.canDrawOverlays(this) ? "On" : "Off. Tap to allow",
@@ -362,19 +415,24 @@ public class MainActivity extends Activity {
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()), appInfo()));
         setting(allow, R.drawable.ic_battery, "Battery", "Allow background use so the guard keeps running",
                 () -> open(appInfo()));
+        Ui.group(allow);
         updateBox = box();
     }
 
     // ---- updating the open page in place ----
 
     private void updatePage() {
+        if (trackBox != null) fill(trackBox, planKey(), () -> trackPage.show(trackBox, events));
         if (ring == null) return;
         boolean on = GuardService.running;
-        guardSwitch.setChecked(on);
-        guardNote.setText(on ? "On. Warns you about reels" : "Off. Tap to turn on");
+        guardTitle.setText(on ? "On" : "Off");
+        guardTitle.setTextColor(on ? Ui.onPrimary : Ui.ink);
+        guardNote.setTextColor(on ? Ui.onPrimary : Ui.muted);
+        guardIcon.setImageTintList(ColorStateList.valueOf(on ? Ui.onPrimary : Ui.primary));
         guardCard.setContentDescription("Focus guard, " + (on ? "on" : "off"));
-        guardCard.setBackground(Ui.ripple(this, on ? Ui.tonal : Ui.card, 28));
+        guardCard.setBackground(Ui.ripple(this, on ? Ui.primary : Ui.card, 28));
         if (usage == null) return;
+        fill(goalsBox, planKey(), this::showGoals);
 
         long reels = usage.reelMinutes();
         int limit = Data.limit(this);
@@ -382,10 +440,14 @@ public class MainActivity extends Activity {
         verdict.setText(reels >= limit ? "Over your limit. Put it down."
                 : reels >= limit * .75f ? "Close to your limit" : "You're on track");
         verdict.setTextColor(Ui.level(reels, limit));
+        hero.setBackground(Ui.round(this, Ui.mix(Ui.card, Ui.level(reels, limit), .08f), 32));
         youtube.setText(duration(usage.minutes(Data.YOUTUBE)));
         total.setText(duration(usage.totalMinutes()));
         fill(planBox, planKey(), this::showPlan);
-        fill(appsBox, top(usage, 5).toString(), () -> showApps(appsBox, usage, 5));
+        fill(appsBox, top(usage, 5).toString(), () -> {
+            showApps(appsBox, usage, 5);
+            Ui.group(appsBox);
+        });
     }
 
     /** Rebuilds a list only when what it shows has changed, so taps are never interrupted. */
@@ -398,7 +460,7 @@ public class MainActivity extends Activity {
 
     private String planKey() {
         long now = System.currentTimeMillis();
-        StringBuilder s = new StringBuilder().append(granted(Manifest.permission.READ_CALENDAR));
+        StringBuilder s = new StringBuilder().append(LocalDate.now()).append(granted(Manifest.permission.READ_CALENDAR));
         for (Data.Event e : events) {
             s.append('|').append(e.id).append(e.title).append(e.begin).append(e.begin <= now).append(e.end <= now);
         }
@@ -407,13 +469,13 @@ public class MainActivity extends Activity {
 
     private void showPlan() {
         if (!granted(Manifest.permission.READ_CALENDAR)) {
-            planBox.addView(text("Calendar access is off.", 14, Ui.muted));
-            planBox.addView(Ui.button(this, "Allow calendar", false, this::allowCalendar), Ui.top(this, 12));
+            planBox.addView(notice("Calendar access is off.", "Allow calendar", this::allowCalendar));
+            Ui.group(planBox);
             return;
         }
         if (events.isEmpty()) {
-            planBox.addView(text("Nothing scheduled today.", 14, Ui.muted));
-            planBox.addView(Ui.button(this, "Open calendar", false, this::openCalendar), Ui.top(this, 12));
+            planBox.addView(notice("Nothing scheduled today.", "Open calendar", this::openCalendar));
+            Ui.group(planBox);
             return;
         }
         long now = System.currentTimeMillis();
@@ -421,7 +483,7 @@ public class MainActivity extends Activity {
         for (Data.Event e : events) {
             boolean live = e.begin <= now && now < e.end, past = e.end <= now;
             LinearLayout row = listRow();
-            if (live) row.setBackground(Ui.ripple(this, Ui.tonal, 16));
+            if (live) row.setTag(Ui.tonal);
             int color = live ? Ui.onTonal : past ? Ui.muted : Ui.ink;
             row.addView(Ui.text(this, time.format(new Date(e.begin)), 14, live ? Ui.onTonal : Ui.muted, true),
                     new LinearLayout.LayoutParams(dp(56), -2));
@@ -433,6 +495,7 @@ public class MainActivity extends Activity {
             Ui.tap(row, () -> openEvent(e));
             planBox.addView(row);
         }
+        Ui.group(planBox);
     }
 
     private List<Map.Entry<String, Long>> top(Data.Usage u, int count) {
@@ -446,7 +509,11 @@ public class MainActivity extends Activity {
 
     private void showApps(LinearLayout box, Data.Usage u, int count) {
         List<Map.Entry<String, Long>> apps = top(u, count);
-        if (apps.isEmpty()) box.addView(text("No app use recorded yet.", 14, Ui.muted));
+        if (apps.isEmpty()) {
+            TextView none = text("No app use recorded yet.", 15, Ui.muted);
+            none.setPadding(dp(16), dp(18), dp(16), dp(18));
+            box.addView(none);
+        }
         for (Map.Entry<String, Long> app : apps) {
             LinearLayout row = listRow();
             ImageView icon = new ImageView(this);
@@ -463,13 +530,7 @@ public class MainActivity extends Activity {
             line.addView(Ui.text(this, duration(app.getValue()), 14, Ui.muted, true));
             words.addView(line);
             float share = app.getValue() / (float) apps.get(0).getValue();
-            LinearLayout track = new LinearLayout(this);
-            track.setBackground(Ui.round(this, Ui.high, 3));
-            View fill = new View(this);
-            fill.setBackground(Ui.round(this, Ui.primary, 3));
-            track.addView(fill, new LinearLayout.LayoutParams(0, dp(6), share));
-            track.addView(new View(this), new LinearLayout.LayoutParams(0, dp(6), 1 - share));
-            words.addView(track, Ui.top(this, 6));
+            words.addView(bar(share), Ui.top(this, 6));
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             Ui.tap(row, () -> open(new Intent(Settings.ACTION_APP_USAGE_SETTINGS)
                             .putExtra(Intent.EXTRA_PACKAGE_NAME, app.getKey()),
@@ -569,7 +630,7 @@ public class MainActivity extends Activity {
     private LinearLayout listRow() {
         LinearLayout row = Ui.row(this);
         row.setMinimumHeight(dp(60));
-        row.setPadding(dp(10), dp(8), dp(10), dp(8));
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.setBackground(Ui.ripple(this, Ui.card, 16));
         return row;
     }
@@ -593,7 +654,8 @@ public class MainActivity extends Activity {
 
     private void setting(LinearLayout parent, int icon, String label, String value, Runnable action) {
         LinearLayout row = listRow();
-        row.addView(Ui.icon(this, icon, Ui.primary), new LinearLayout.LayoutParams(dp(24), dp(24)));
+        row.setMinimumHeight(dp(72));
+        row.addView(Ui.badge(this, icon));
         LinearLayout words = Ui.column(this);
         words.setPadding(dp(16), 0, 0, 0);
         words.addView(text(label, 16, Ui.ink));
@@ -680,15 +742,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String tracker() {
-        return getPreferences(MODE_PRIVATE).getString("tracker", "");
-    }
-
-    private void openTracker() {
-        if (tracker().isEmpty()) askTracker();
-        else open(new Intent(Intent.ACTION_VIEW, Uri.parse(tracker())));
-    }
-
     private void share() {
         if (usage == null) {
             say("Still reading your screen time. Try again in a moment.");
@@ -726,7 +779,7 @@ public class MainActivity extends Activity {
         sendButton.setEnabled(!sending);
         sendButton.setAlpha(sending ? .6f : 1);
         sendNote.setText(sending ? "Uploading. This can take a minute; you can keep using your phone." : today ? Data.prefs(this).getString("sentNote", "")
-                : "One tap. Claude reads it at your nightly check-in.");
+                : "One tap sends today's numbers and goals for your nightly check-in.");
     }
 
     private void sendReport() {
@@ -800,6 +853,12 @@ public class MainActivity extends Activity {
                 .append("YouTube: ").append(usage.minutes(Data.YOUTUBE)).append(" min\n")
                 .append("Total screen: ").append(usage.totalMinutes()).append(" min\n")
                 .append("Focus guard: ").append(GuardService.running ? "on" : "off").append('\n');
+        Track day = Track.load(this, LocalDate.now(), events);
+        s.append("Goals: ").append(day.done()).append(" of ").append(day.goals.size()).append(" done\n");
+        for (Track.Goal g : day.goals) s.append(g.done ? "[x] " : "[ ] ").append(g.text).append('\n');
+        for (int i = 0; i < Track.KEYS.length; i++) {
+            s.append(Track.LABELS[i]).append(": ").append(Track.value(i, day.nums[i])).append('\n');
+        }
         if (week != null) {
             s.append("Reel minutes, last 7 days:\n");
             for (Data.Day d : week) {
@@ -866,29 +925,6 @@ public class MainActivity extends Activity {
             Data.prefs(this).edit().putString("exam", LocalDate.of(y, m + 1, d).toString()).apply();
             showPage(false);
         }, start.getYear(), start.getMonthValue() - 1, start.getDayOfMonth()).show();
-    }
-
-    private void askTracker() {
-        EditText input = new EditText(this);
-        input.setHint("https://…");
-        input.setText(tracker());
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setTextColor(Ui.ink);
-        input.setHintTextColor(Ui.muted);
-        input.setBackground(Ui.round(this, Ui.high, 16));
-        input.setPadding(dp(16), dp(16), dp(16), dp(16));
-        Ui.sheet(this, "Daily tracker link", input, "Save", () -> {
-            Uri url = Uri.parse(input.getText().toString().trim());
-            if (!"https".equals(url.getScheme()) || url.getHost() == null || url.getHost().isEmpty()) {
-                input.setError("Paste the full link, starting with https://");
-                return false;
-            }
-            getPreferences(MODE_PRIVATE).edit().putString("tracker", url.toString()).apply();
-            say("Tracker link saved");
-            showPage(false);
-            return true;
-        });
     }
 
     // ---- updates ----

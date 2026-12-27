@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.Interpolator;
+import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.Button;
 import android.widget.ImageView;
@@ -27,6 +28,7 @@ import java.util.function.BooleanSupplier;
 /** Material You colours, motion and view builders shared by every screen. */
 final class Ui {
     static final Interpolator EASE = new PathInterpolator(.2f, 0f, 0f, 1f);
+    static final Interpolator SPRING = new OvershootInterpolator(2.2f);
 
     static boolean dark;
     static int bg, card, high, ink, muted, primary, onPrimary, tonal, onTonal, amber, over;
@@ -109,6 +111,50 @@ final class Ui {
         int touch = (ink & 0x00FFFFFF) | 0x1F000000;
         return new RippleDrawable(ColorStateList.valueOf(touch), round(c, color, radius),
                 round(c, 0xFFFFFFFF, radius));
+    }
+
+    static GradientDrawable outline(Context c, int color, int radius) {
+        GradientDrawable d = round(c, 0, radius);
+        d.setStroke(dp(c, 2), color);
+        return d;
+    }
+
+    /** Section heading that sits above a group of rows. */
+    static TextView label(Context c, String s) {
+        TextView t = text(c, s, 15, primary, true);
+        t.setPadding(dp(c, 8), 0, 0, 0);
+        return t;
+    }
+
+    /** Icon in a soft circle. */
+    static View badge(Context c, int res) {
+        ImageView v = icon(c, res, onTonal);
+        int pad = dp(c, 10);
+        v.setPadding(pad, pad, pad, pad);
+        v.setBackground(round(c, tonal, 22));
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(c, 44), dp(c, 44)));
+        return v;
+    }
+
+    /**
+     * Turns the children into one grouped list: large corners at the ends, small ones between.
+     * A child tagged with a colour keeps that colour.
+     */
+    static void group(LinearLayout list) {
+        Context c = list.getContext();
+        int n = list.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View v = list.getChildAt(i);
+            float up = dp(c, i == 0 ? 26 : 6), down = dp(c, i == n - 1 ? 26 : 6);
+            float[] corners = {up, up, up, up, down, down, down, down};
+            GradientDrawable fill = new GradientDrawable(), mask = new GradientDrawable();
+            fill.setColor(v.getTag() instanceof Integer ? (int) v.getTag() : card);
+            fill.setCornerRadii(corners);
+            mask.setColor(0xFFFFFFFF);
+            mask.setCornerRadii(corners);
+            v.setBackground(new RippleDrawable(ColorStateList.valueOf((ink & 0x00FFFFFF) | 0x1F000000), fill, mask));
+            v.setLayoutParams(top(c, i == 0 ? 0 : 3));
+        }
     }
 
     static LinearLayout.LayoutParams top(Context c, int margin) {
