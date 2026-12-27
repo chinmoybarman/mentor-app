@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
     private LinearLayout root, nav;
     private int tab, selectedDay;
-    private boolean access, opened;
+    private boolean access, opened, broken;
 
     // Latest readings. Null until the first read finishes.
     private Data.Usage usage;
@@ -165,14 +165,16 @@ public class MainActivity extends Activity {
                 handler.post(() -> {
                     usage = u;
                     events = e;
-                    updatePage();
+                    guarded(this::updatePage);
                 });
                 if (!withWeek) return;
                 Data.Day[] w = Data.week(this);
                 handler.post(() -> {
                     week = w;
-                    updateHistory();
-                    if (chart != null) chart.animateIn();
+                    guarded(() -> {
+                        updateHistory();
+                        if (chart != null) chart.animateIn();
+                    });
                 });
             } catch (RuntimeException ex) {
                 Log.w("Mentor", "Could not read usage", ex); // access revoked mid-read; next tick retries
@@ -192,7 +194,33 @@ public class MainActivity extends Activity {
         scroll.scrollTo(0, 0);
     }
 
+    /** Draws the open tab. If that fails, the update button must still be reachable. */
     private void showPage(boolean animate) {
+        broken = false;
+        guarded(() -> drawPage(animate));
+    }
+
+    private void guarded(Runnable draw) {
+        if (broken) return;
+        try {
+            draw.run();
+        } catch (RuntimeException e) {
+            Log.e("Mentor", "Screen failed", e);
+            broken = true;
+            ring = null;
+            chart = null;
+            sendButton = null;
+            trackBox = null;
+            root.removeAllViews();
+            LinearLayout c = card("This screen could not load");
+            c.addView(text("Your data is safe. Install the next update to fix it, and tell Claude: " + e, 15, Ui.muted),
+                    Ui.top(this, 6));
+            updateBox = box();
+            showUpdate();
+        }
+    }
+
+    private void drawPage(boolean animate) {
         ring = null;
         chart = null;
         sendButton = null;
@@ -581,7 +609,7 @@ public class MainActivity extends Activity {
         if (updateBox == null) return;
         updateBox.removeAllViews();
         boolean available = latest > Updater.installedVersion(this);
-        if (tab == 0 && access && !available) return;
+        if (tab == 0 && access && !available && !broken) return;
         LinearLayout c = Ui.column(this);
         c.setPadding(dp(20), dp(18), dp(20), dp(20));
         c.setBackground(Ui.round(this, available ? Ui.tonal : Ui.card, 28));
