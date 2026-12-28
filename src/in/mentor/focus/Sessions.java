@@ -9,12 +9,14 @@ import java.util.Set;
 final class Sessions {
     static final int RESUMED = 0, PAUSED = 1, STOPPED = 2, SCREEN_OFF = 3;
     private static final long SLACK_MS = 60000; // apps can overlap for a moment while switching
+    /** How far before the period to read, to learn which app was already open when it began. */
+    static final long LEAD_MS = 3 * 60 * 60 * 1000;
     private final long start;
 
     final Map<String, Long> millis = new HashMap<>();
     String foreground;
 
-    // Until the first resume, one app may still be on screen from before the period began.
+    // Until the first resume, one app may still be on screen from before the events began.
     private boolean mayBeCarried = true;
     private long screenOffAt = Long.MAX_VALUE;
 
@@ -29,7 +31,9 @@ final class Sessions {
         this.start = start;
     }
 
-    void event(int type, String pkg, String cls, long time) {
+    /** Events from before the start only show what was open: none of that time is counted. */
+    void event(int type, String pkg, String cls, long at) {
+        long time = Math.max(at, start);
         if (type == RESUMED) {
             mayBeCarried = false;
             Set<String> set = open.computeIfAbsent(pkg, k -> new HashSet<>());

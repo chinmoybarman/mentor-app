@@ -125,7 +125,7 @@ final class Data {
 
     static Usage usage(Context c, long from, long to) {
         UsageStatsManager usm = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
-        UsageEvents events = usm.queryEvents(from, to);
+        UsageEvents events = usm.queryEvents(from - Sessions.LEAD_MS, to);
         Sessions s = new Sessions(from);
         UsageEvents.Event e = new UsageEvents.Event();
         while (events.getNextEvent(e)) {

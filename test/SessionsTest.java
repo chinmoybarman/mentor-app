@@ -56,6 +56,43 @@ public class SessionsTest {
         g.closeAll(100);
         check("carried session ends at screen off", 20L, g.millis.get("ig"));
 
+        // Events from before midnight (here 1000) say what was open, but only time after it counts.
+        Sessions h = new Sessions(1000);
+        h.event(R, "ig", "Main", 900);
+        h.closeAll(1500);
+        check("still open since before midnight counts from midnight", 500L, h.millis.get("ig"));
+        check("still open since before midnight is in front", "ig", h.foreground);
+
+        Sessions i = new Sessions(1000);
+        i.event(R, "ig", "Main", 900);
+        i.event(P, "ig", "Main", 1200);
+        i.closeAll(1500);
+        check("session across midnight counts once", 200L, i.millis.get("ig"));
+
+        Sessions j = new Sessions(1000);
+        j.event(R, "ig", "Main", 800);
+        j.event(P, "ig", "Main", 900);
+        j.closeAll(1500);
+        check("closed before midnight adds nothing", 0L, j.millis.getOrDefault("ig", 0L));
+
+        Sessions k = new Sessions(1000);
+        k.event(R, "ig", "Main", 800);
+        k.event(Sessions.SCREEN_OFF, "android", "", 900);
+        k.event(P, "ig", "Main", 1001);
+        k.closeAll(1500);
+        check("screen off before midnight adds nothing", 0L, k.millis.getOrDefault("ig", 0L));
+        check("screen off before midnight leaves nothing in front", null, k.foreground);
+
+        Sessions l = new Sessions(1000);
+        l.event(R, "ig", "Main", 800);
+        l.event(P, "ig", "Main", 900);
+        l.event(R, "yt", "Main", 901);
+        l.event(P, "yt", "Main", 1300);
+        l.event(R, "ig", "Main", 1300);
+        l.closeAll(1500);
+        check("switch before midnight: carried app", 300L, l.millis.get("yt"));
+        check("switch before midnight: later app", 200L, l.millis.get("ig"));
+
         long min = 60000, hour = 60 * min;
         check("normal day is plausible", true, Sessions.plausible(Map.of("ig", hour, "yt", 2 * hour), 10 * hour));
         check("empty day is plausible", true, Sessions.plausible(Map.of(), 0));
