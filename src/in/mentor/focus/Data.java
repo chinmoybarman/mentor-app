@@ -97,8 +97,7 @@ final class Data {
         long id, begin, end;
 
         boolean isStudy() {
-            String t = title.toLowerCase();
-            return t.contains("study") || t.contains("practical") || t.contains("gate");
+            return StudyTitle.matches(title);
         }
     }
 
