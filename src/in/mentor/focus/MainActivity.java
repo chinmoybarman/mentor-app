@@ -32,6 +32,7 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -63,6 +64,7 @@ public class MainActivity extends Activity {
     private Data.Usage usage;
     private List<Data.Event> events = Collections.emptyList();
     private Data.Day[] week;
+    private long weekReadAt;
 
     // Views of the visible page that change while it is open. Null on other pages.
     private RingView ring;
@@ -81,8 +83,13 @@ public class MainActivity extends Activity {
     private final Runnable refresh = new Runnable() {
         @Override
         public void run() {
-            if (Data.hasUsageAccess(MainActivity.this) != access) showPage(false);
-            read(false);
+            boolean newDay = DayChange.between(weekReadAt, System.currentTimeMillis(), ZoneId.systemDefault());
+            if (newDay) {
+                week = null; // its "Today" is now yesterday
+                selectedDay = 0;
+            }
+            if (newDay || Data.hasUsageAccess(MainActivity.this) != access) showPage(false);
+            read(newDay);
             handler.postDelayed(this, REFRESH_MS);
         }
     };
@@ -158,6 +165,7 @@ public class MainActivity extends Activity {
 
     /** Reads usage and calendar in the background, then updates the open page. */
     private void read(boolean withWeek) {
+        if (withWeek) weekReadAt = System.currentTimeMillis();
         if (!Data.hasUsageAccess(this) || reader.isShutdown()) return;
         reader.execute(() -> {
             try {
