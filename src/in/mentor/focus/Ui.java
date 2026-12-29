@@ -30,6 +30,8 @@ final class Ui {
     static final Interpolator EASE = new PathInterpolator(.2f, 0f, 0f, 1f);
     static final Interpolator SPRING = new OvershootInterpolator(2.2f);
 
+    private static Dialog showing;
+
     static boolean dark;
     static int bg, card, high, ink, muted, primary, onPrimary, tonal, onTonal, amber, over;
 
@@ -242,7 +244,19 @@ final class Ui {
         w.setLayout(-1, -2);
         w.setDimAmount(.5f);
         w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        d.show();
+        show(d);
         return d;
+    }
+
+    /** Shows a dialog that closes again when the app locks or its screen ends. */
+    static void show(Dialog d) {
+        closeDialog();
+        showing = d;
+        d.show();
+    }
+
+    static void closeDialog() {
+        if (showing != null && showing.isShowing()) showing.dismiss();
+        showing = null;
     }
 }

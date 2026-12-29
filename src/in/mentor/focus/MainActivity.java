@@ -3,6 +3,7 @@ package in.mentor.focus;
 import android.Manifest;
 import android.app.Activity;
 import android.app.DatePickerDialog;
+import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.ContentUris;
 import android.content.Intent;
@@ -14,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.CalendarContract;
 import android.provider.Settings;
 import android.util.Log;
@@ -50,8 +52,12 @@ public class MainActivity extends Activity {
     private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_track,
             R.drawable.ic_chart, R.drawable.ic_settings};
     private static final long REFRESH_MS = 5000;
-    private static final int ASK_WRITE = 2;
+    private static final int ASK_WRITE = 2, ASK_UNLOCK = 3;
     private static final String WRONG = "Numbers look wrong";
+
+    // Shared by every copy of this screen, so turning the phone does not ask again.
+    private static boolean unlocked, unlockAsked;
+    private static long leftAt;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
@@ -99,6 +105,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         Ui.load(this);
         Ui.systemBars(getWindow(), Ui.bg);
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
         trackPage = new TrackPage(this);
         if (state != null) tab = state.getInt("tab");
 
@@ -137,10 +144,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (unlocked && LockRule.expired(leftAt, SystemClock.elapsedRealtime())) unlocked = unlockAsked = false;
+        leftAt = 0;
+        if (locked()) Ui.closeDialog();
         showPage(!opened); // also picks up permissions changed in system settings
         opened = true;
         read(true);
         handler.postDelayed(refresh, REFRESH_MS);
+        if (locked() && !unlockAsked) unlock();
+    }
+
+    @Override
+    protected void onStop() {
+        leftAt = SystemClock.elapsedRealtime();
+        super.onStop();
     }
 
     @Override
@@ -151,6 +168,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        Ui.closeDialog();
         reader.shutdownNow();
         super.onDestroy();
     }
@@ -159,6 +177,53 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (tab == 0) super.onBackPressed();
         else openTab(0);
+    }
+
+    // ---- app lock ----
+
+    private boolean locked() {
+        return LockRule.locked(Data.prefs(this).getBoolean("lock", true),
+                getSystemService(KeyguardManager.class).isDeviceSecure(), unlocked);
+    }
+
+    /** Asks for the phone's own fingerprint, PIN or pattern. Mentor never sees it. */
+    private void unlock() {
+        unlockAsked = true; // once by itself; after a cancel the button asks again
+        Intent ask = getSystemService(KeyguardManager.class)
+                .createConfirmDeviceCredentialIntent("Unlock Mentor", "Your screen time and goals are private");
+        try {
+            if (ask != null) startActivityForResult(ask, ASK_UNLOCK);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w("Mentor", "Cannot ask for the screen lock", e);
+            say("Your phone could not ask for its screen lock");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != ASK_UNLOCK || result != RESULT_OK) return;
+        unlocked = true; // onResume follows and draws the page
+        leftAt = 0;
+    }
+
+    /** No figures here, only the way in and the update button. */
+    private void lockPage() {
+        LinearLayout c = card("Mentor is locked");
+        c.addView(text("Use your phone's fingerprint, PIN or pattern to see your data.", 15, Ui.muted), Ui.top(this, 6));
+        c.addView(Ui.button(this, "Unlock", true, this::unlock), Ui.top(this, 18));
+        updateBox = box();
+    }
+
+    private void toggleLock() {
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
+            open(new Intent(Settings.ACTION_SECURITY_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
+            return;
+        }
+        boolean on = !Data.prefs(this).getBoolean("lock", true);
+        Data.prefs(this).edit().putBoolean("lock", on).apply();
+        unlocked = true; // whoever is here has already passed the lock
+        showPage(false);
     }
 
     // ---- data ----
@@ -236,9 +301,12 @@ public class MainActivity extends Activity {
         hero = guardCard = planBox = appsBox = summaryBox = dayBox = updateBox = trackBox = goalsBox = null;
         root.removeAllViews();
         access = Data.hasUsageAccess(this);
+        boolean locked = locked();
+        nav.setVisibility(locked ? View.GONE : View.VISIBLE);
         showNav(animate);
         header();
-        if (tab == 1) trackPage();
+        if (locked) lockPage();
+        else if (tab == 1) trackPage();
         else if (!access) accessPage();
         else if (tab == 2) historyPage();
         else if (tab == 3) settingsPage();
@@ -453,6 +521,13 @@ public class MainActivity extends Activity {
         setting(allow, R.drawable.ic_battery, "Battery", "Allow background use so the guard keeps running",
                 () -> open(appInfo()));
         Ui.group(allow);
+
+        LinearLayout privacy = list("Privacy");
+        setting(privacy, R.drawable.ic_shield, "App lock",
+                !getSystemService(KeyguardManager.class).isDeviceSecure() ? "Set a screen lock on your phone first"
+                        : Data.prefs(this).getBoolean("lock", true) ? "On. Tap to turn off" : "Off. Tap to turn on",
+                this::toggleLock);
+        Ui.group(privacy);
         updateBox = box();
     }
 
@@ -841,13 +916,13 @@ public class MainActivity extends Activity {
             }
         }
         String[] names = targets.stream().map(t -> t.account).toArray(String[]::new);
-        new android.app.AlertDialog.Builder(this)
+        Ui.show(new android.app.AlertDialog.Builder(this)
                 .setTitle("Which account does Claude use?")
                 .setItems(names, (d, i) -> {
                     Data.prefs(this).edit().putString("reportAccount", names[i]).apply();
                     sendTo(targets.get(i));
                 })
-                .show();
+                .create());
     }
 
     private void sendTo(Report.Target target) {
@@ -961,10 +1036,10 @@ public class MainActivity extends Activity {
     private void askExam() {
         String saved = Data.prefs(this).getString("exam", "");
         LocalDate start = saved.isEmpty() ? LocalDate.now() : LocalDate.parse(saved);
-        new DatePickerDialog(this, (picker, y, m, d) -> {
+        Ui.show(new DatePickerDialog(this, (picker, y, m, d) -> {
             Data.prefs(this).edit().putString("exam", LocalDate.of(y, m + 1, d).toString()).apply();
             showPage(false);
-        }, start.getYear(), start.getMonthValue() - 1, start.getDayOfMonth()).show();
+        }, start.getYear(), start.getMonthValue() - 1, start.getDayOfMonth()));
     }
 
     // ---- updates ----
@@ -978,13 +1053,26 @@ public class MainActivity extends Activity {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             updateNote = "Confirm the install to finish";
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) open(confirm);
+            if (confirm != null && carriesNothing(confirm)) open(confirm);
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             updateNote = "Update cancelled";
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
             updateNote = "Not installed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         }
         showUpdate();
+    }
+
+    /**
+     * Any app can send this screen an intent, so the one inside must not reach private screens or
+     * lend out this app's access. Android's own install prompt carries only a session number.
+     */
+    private boolean carriesNothing(Intent i) {
+        i.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        boolean own = getPackageName().equals(i.getPackage())
+                || i.getComponent() != null && getPackageName().equals(i.getComponent().getPackageName());
+        return !own && i.getData() == null && i.getClipData() == null && i.getSelector() == null
+                && !i.hasExtra(Intent.EXTRA_STREAM);
     }
 
     private void checkForUpdate() {

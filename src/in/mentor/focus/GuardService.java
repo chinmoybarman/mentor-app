@@ -108,6 +108,7 @@ public class GuardService extends Service {
                 .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(open)
+                .setVisibility(Notification.VISIBILITY_SECRET) // never on the lock screen
                 .setOnlyAlertOnce(channel.equals(LIVE))
                 .setOngoing(channel.equals(LIVE))
                 .setAutoCancel(!channel.equals(LIVE))
