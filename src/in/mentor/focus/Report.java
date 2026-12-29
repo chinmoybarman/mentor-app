@@ -55,6 +55,7 @@ final class Report {
         long start = LocalDate.now().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
         ContentValues v = new ContentValues();
         v.put(Events.DESCRIPTION, text);
+        v.put(Events.ACCESS_LEVEL, Events.ACCESS_PRIVATE);
         Uri event = find(r, to, start);
         if (event != null) {
             if (r.update(event, v, null, null) == 0) throw new IllegalStateException("Calendar refused the report");
@@ -66,7 +67,6 @@ final class Report {
             v.put(Events.DTEND, start + DAY_MS);
             v.put(Events.EVENT_TIMEZONE, "UTC"); // required for all-day events
             v.put(Events.AVAILABILITY, Events.AVAILABILITY_FREE);
-            v.put(Events.ACCESS_LEVEL, Events.ACCESS_PRIVATE);
             event = r.insert(Events.CONTENT_URI, v);
             if (event == null) throw new IllegalStateException("Calendar refused the report");
         }
@@ -80,8 +80,9 @@ final class Report {
     private static Uri find(ContentResolver r, Target to, long start) {
         try (Cursor cur = r.query(Events.CONTENT_URI, new String[]{Events._ID},
                 Events.CALENDAR_ID + "=? AND " + Events.TITLE + "=? AND " + Events.DTSTART + "=? AND "
+                        + Events.ORGANIZER + "=? COLLATE NOCASE AND " // never someone else's invite
                         + Events.ALL_DAY + "=1 AND " + Events.DELETED + "=0",
-                new String[]{String.valueOf(to.id), TITLE, String.valueOf(start)}, null)) {
+                new String[]{String.valueOf(to.id), TITLE, String.valueOf(start), to.account}, null)) {
             return cur != null && cur.moveToFirst()
                     ? ContentUris.withAppendedId(Events.CONTENT_URI, cur.getLong(0)) : null;
         }

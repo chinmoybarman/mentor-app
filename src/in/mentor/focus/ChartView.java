@@ -69,12 +69,18 @@ final class ChartView extends View {
     public boolean performClick() {
         super.performClick();
         if (days.length == 0) return true;
+        if (touchX == 0) { // a screen reader gives no position, so step through the days
+            onSelect.accept((selected + 1) % days.length);
+            announceForAccessibility(label(selected) + " selected");
+            return true;
+        }
         int column = (int) (touchX / (getWidth() / (float) days.length));
         int next = days.length - 1 - Math.max(0, Math.min(days.length - 1, column));
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         selected = next;
         invalidate();
         onSelect.accept(next);
+        touchX = 0;
         return true;
     }
 

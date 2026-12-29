@@ -37,6 +37,11 @@ public class DeckTest {
         check("past the limit is over", Vibe.OVER, Vibe.verdict(300, 45));
         check("a warning gives the figure", true, Vibe.limitHit(50, true).contains("50 minutes"));
         check("a broken count gives no figure", false, Vibe.limitHit(43320, false).matches(".*\\d.*"));
+        check("short story text is large", 44, Vibe.storySize("3 of 5 done"));
+        check("a long word gets smaller text", 28, Vibe.storySize("Electromagnetics"));
+        check("a long title gets smaller text", 28, Vibe.storySize("Block 2: signals and systems"));
+        check("empty story text is safe", 44, Vibe.storySize(""));
+        check("the limit comes first", true, Vibe.OVER.startsWith("Limit hit"));
         for (int h = 0; h < 24; h++) if (Vibe.greeting(h).isEmpty()) failed++;
         check("night greeting says sleep", true, Vibe.greeting(2).contains("bed"));
         if (failed > 0) System.exit(1);

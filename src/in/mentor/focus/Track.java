@@ -63,7 +63,7 @@ final class Track {
                 }
                 for (int i = 0; i < KEYS.length; i++) t.nums[i] = (float) o.optDouble(KEYS[i], -1);
             } catch (JSONException e) {
-                Log.w("Mentor", "Unreadable day " + date, e);
+                Log.w("Mentor", "Unreadable day " + date); // the error text would hold the goals
             }
         }
         if (date.equals(LocalDate.now())) {

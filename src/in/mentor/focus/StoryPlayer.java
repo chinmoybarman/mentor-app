@@ -5,11 +5,15 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
+import android.os.Bundle;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -19,7 +23,7 @@ import java.util.List;
 
 /** Full-screen stories about your own day. They end: there is no feed to fall into. */
 final class StoryPlayer extends FrameLayout {
-    private static final long PAGE_MS = 5000;
+    private static final int PAGE_MS = 5000;
 
     static final class Page {
         final String emoji, big, line;
@@ -36,9 +40,10 @@ final class StoryPlayer extends FrameLayout {
     private final View[] bars;
     private final TextView emoji, big, line;
     private final boolean auto;
+    private final int pageMs;
     private ValueAnimator motion;
     private int at;
-    private float touchX;
+    private float touchX, touchY;
     private boolean held;
 
     static void open(Activity a, List<Page> pages, int start) {
@@ -52,15 +57,18 @@ final class StoryPlayer extends FrameLayout {
         this.pages = pages;
         this.close = close;
         // Timed pages would run away from a screen reader, or jump when motion is off.
-        auto = ValueAnimator.areAnimatorsEnabled()
-                && !a.getSystemService(AccessibilityManager.class).isTouchExplorationEnabled();
+        AccessibilityManager help = a.getSystemService(AccessibilityManager.class);
+        auto = ValueAnimator.areAnimatorsEnabled() && !help.isTouchExplorationEnabled();
+        pageMs = help.getRecommendedTimeoutMillis(PAGE_MS, AccessibilityManager.FLAG_CONTENT_TEXT);
         setBackground(Ui.glow(a, 0));
 
         LinearLayout words = Ui.column(a);
         words.setGravity(Gravity.CENTER);
         int pad = Ui.dp(a, 32);
         words.setPadding(pad, pad, pad, pad);
-        emoji = centred(a, 72, false);
+        emoji = centred(a, 0, false);
+        emoji.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 72);
+        if (a.getResources().getConfiguration().screenHeightDp < 480) emoji.setVisibility(GONE);
         big = centred(a, 44, true);
         big.setMaxLines(4);
         big.setEllipsize(TextUtils.TruncateAt.END);
@@ -98,8 +106,11 @@ final class StoryPlayer extends FrameLayout {
         addView(top, new LayoutParams(-1, -2));
 
         setOnClickListener(v -> {
-            if (held) return; // letting go after a pause is not a tap
-            if (touchX > 0 && touchX < getWidth() / 3f) show(Math.max(0, at - 1));
+            boolean skip = held, left = touchX > 0 && touchX < getWidth() / 3f;
+            held = false;
+            touchX = 0; // a screen reader's click has no position
+            if (skip) return; // letting go after a pause or a swipe is not a tap
+            if (left) previous();
             else next();
         });
         show(Math.max(0, Math.min(start, pages.size() - 1)));
@@ -109,6 +120,10 @@ final class StoryPlayer extends FrameLayout {
         TextView t = Ui.text(a, "", sp, 0xFFFFFFFF, bold);
         t.setGravity(Gravity.CENTER);
         return t;
+    }
+
+    private void previous() {
+        show(Math.max(0, at - 1));
     }
 
     private void next() {
@@ -122,19 +137,22 @@ final class StoryPlayer extends FrameLayout {
 
     private void show(int index) {
         stop();
+        boolean changed = at != index;
         at = index;
         Page p = pages.get(index);
         emoji.setText(p.emoji);
+        big.setTextSize(Vibe.storySize(p.big));
         big.setText(p.big);
         line.setText(p.line);
         setContentDescription(p.big + ". " + p.line + " Story " + (index + 1) + " of " + pages.size());
+        if (changed) announceForAccessibility(getContentDescription());
         for (int i = 0; i < bars.length; i++) bars[i].setScaleX(i < index || !auto && i == index ? 1 : 0);
         emoji.setScaleX(.4f);
         emoji.setScaleY(.4f);
         emoji.animate().scaleX(1).scaleY(1).setDuration(420).setInterpolator(Ui.SPRING).start();
         if (!auto) return;
         ValueAnimator m = ValueAnimator.ofFloat(0, 1);
-        m.setDuration(PAGE_MS);
+        m.setDuration(pageMs);
         m.setInterpolator(null);
         m.addUpdateListener(v -> bars[index].setScaleX((float) v.getAnimatedValue()));
         m.addListener(new AnimatorListenerAdapter() {
@@ -153,19 +171,48 @@ final class StoryPlayer extends FrameLayout {
         if (m != null) m.cancel();
     }
 
-    /** Holding a finger down pauses the story. */
+    /** Holding pauses the story. Swiping left or right changes it, and down closes it. */
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         int a = e.getActionMasked();
         if (a == MotionEvent.ACTION_DOWN) {
             touchX = e.getX();
+            touchY = e.getY();
             held = false;
             if (motion != null) motion.pause();
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-            held = e.getEventTime() - e.getDownTime() > 400;
+            held = auto && e.getEventTime() - e.getDownTime() > 400;
             if (motion != null) motion.resume();
+            float dx = e.getX() - touchX, dy = e.getY() - touchY;
+            if (a == MotionEvent.ACTION_UP
+                    && Math.max(Math.abs(dx), Math.abs(dy)) > 2 * ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+                held = true;
+                boolean used = super.onTouchEvent(e);
+                if (Math.abs(dx) < Math.abs(dy)) {
+                    if (dy > 0) close.run();
+                } else if (dx < 0) {
+                    next();
+                } else {
+                    previous();
+                }
+                return used;
+            }
         }
         return super.onTouchEvent(e);
+    }
+
+    @Override
+    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "Next story"));
+        if (at > 0) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+    }
+
+    @Override
+    public boolean performAccessibilityAction(int action, Bundle args) {
+        if (action != AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) return super.performAccessibilityAction(action, args);
+        previous();
+        return true;
     }
 
     @Override

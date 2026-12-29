@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
     private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_track,
             R.drawable.ic_chart, R.drawable.ic_settings};
     private static final long REFRESH_MS = 5000;
-    private static final int ASK_WRITE = 2, ASK_UNLOCK = 3;
+    private static final int ASK_WRITE = 2, ASK_UNLOCK = 3, ASK_LOCK_OFF = 4;
     private static final String WRONG = "Numbers look wrong";
 
     // Shared by every copy of this screen, so turning the phone does not ask again.
@@ -135,6 +135,10 @@ public class MainActivity extends Activity {
         }
         if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), 1);
         checkForUpdate();
+        // Android opens a new copy of this screen when another one, such as the unlock prompt, was on top.
+        if (state == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            installStatus(getIntent());
+        }
     }
 
     @Override
@@ -143,12 +147,20 @@ public class MainActivity extends Activity {
         out.putInt("tab", tab);
     }
 
+    /** Locks before anything shows, even when a system prompt keeps this screen from resuming. */
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (unlocked && LockRule.expired(leftAt, SystemClock.elapsedRealtime())) unlocked = unlockAsked = false;
+        if (!locked()) return;
+        Ui.closeDialog();
+        if (opened) showPage(false);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        if (unlocked && LockRule.expired(leftAt, SystemClock.elapsedRealtime())) unlocked = unlockAsked = false;
         leftAt = 0;
-        if (locked()) Ui.closeDialog();
         showPage(!opened); // also picks up permissions changed in system settings
         opened = true;
         read(true);
@@ -191,10 +203,13 @@ public class MainActivity extends Activity {
     /** Asks for the phone's own fingerprint, PIN or pattern. Mentor never sees it. */
     private void unlock() {
         unlockAsked = true; // once by itself; after a cancel the button asks again
-        Intent ask = getSystemService(KeyguardManager.class)
-                .createConfirmDeviceCredentialIntent("Unlock Mentor", "Your screen time and goals are private");
+        askOwner("Unlock Mentor", "Your screen time and goals are private", ASK_UNLOCK);
+    }
+
+    private void askOwner(String title, String why, int code) {
+        Intent ask = getSystemService(KeyguardManager.class).createConfirmDeviceCredentialIntent(title, why);
         try {
-            if (ask != null) startActivityForResult(ask, ASK_UNLOCK);
+            if (ask != null) startActivityForResult(ask, code);
         } catch (ActivityNotFoundException | SecurityException e) {
             Log.w("Mentor", "Cannot ask for the screen lock", e);
             say("Your phone could not ask for its screen lock");
@@ -204,7 +219,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
-        if (code != ASK_UNLOCK || result != RESULT_OK) return;
+        if (code != ASK_UNLOCK && code != ASK_LOCK_OFF || result != RESULT_OK) return;
+        if (code == ASK_LOCK_OFF) Data.prefs(this).edit().putBoolean("lock", false).apply();
         unlocked = true; // onResume follows and draws the page
         leftAt = 0;
     }
@@ -222,9 +238,12 @@ public class MainActivity extends Activity {
             open(new Intent(Settings.ACTION_SECURITY_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return;
         }
-        boolean on = !Data.prefs(this).getBoolean("lock", true);
-        Data.prefs(this).edit().putBoolean("lock", on).apply();
-        unlocked = true; // whoever is here has already passed the lock
+        if (Data.prefs(this).getBoolean("lock", true)) {
+            askOwner("Turn off app lock", "Anyone holding your phone could then open Mentor", ASK_LOCK_OFF);
+            return;
+        }
+        Data.prefs(this).edit().putBoolean("lock", true).apply();
+        unlocked = true; // it locks once the app is left
         showPage(false);
     }
 
@@ -233,17 +252,18 @@ public class MainActivity extends Activity {
     /** Reads usage and calendar in the background, then updates the open page. */
     private void read(boolean withWeek) {
         if (withWeek) weekReadAt = System.currentTimeMillis();
-        if (!Data.hasUsageAccess(this) || reader.isShutdown()) return;
+        if (reader.isShutdown()) return;
+        boolean allowed = Data.hasUsageAccess(this); // the plan and goals work without it
         reader.execute(() -> {
             try {
-                Data.Usage u = Data.usageToday(this);
+                Data.Usage u = allowed ? Data.usageToday(this) : null;
                 List<Data.Event> e = Data.eventsToday(this);
                 handler.post(() -> {
-                    usage = u;
+                    if (u != null) usage = u;
                     events = e;
                     guarded(this::updatePage);
                 });
-                if (!withWeek) return;
+                if (!withWeek || !allowed) return;
                 Data.Day[] w = Data.week(this);
                 handler.post(() -> {
                     week = w;
@@ -339,6 +359,7 @@ public class MainActivity extends Activity {
                     new LinearLayout.LayoutParams(dp(24), dp(24)));
             if (on) {
                 TextView label = Ui.text(this, TABS[i], 14, 0xFFFFFFFF, true);
+                label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 14); // the bar cannot grow
                 label.setSingleLine(true);
                 label.setPadding(dp(8), 0, 0, 0);
                 item.addView(label);
@@ -473,7 +494,7 @@ public class MainActivity extends Activity {
         LinearLayout words = Ui.column(this);
         words.setPadding(dp(16), 0, 0, 0);
         words.addView(Ui.text(this, day.goals.isEmpty() ? "Set today's goals"
-                : all ? "It's a match \uD83D\uDC98 You and your goals"
+                : all ? "All goals done. It's a match \uD83D\uDC98"
                 : day.done() + " of " + day.goals.size() + " goals done", 16, Ui.ink, true));
         words.addView(bar(day.goals.isEmpty() ? 0 : day.done() / (float) day.goals.size()), Ui.top(this, 8));
         goals.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
@@ -502,6 +523,7 @@ public class MainActivity extends Activity {
             face.setBackground(ring);
             cell.addView(face, new LinearLayout.LayoutParams(dp(68), dp(68)));
             TextView name = text(names[i], 13, Ui.ink);
+            name.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
             name.setSingleLine(true);
             name.setGravity(Gravity.CENTER);
             cell.addView(name, Ui.top(this, 6));
@@ -522,7 +544,7 @@ public class MainActivity extends Activity {
         int limit = Data.limit(this);
         pages.add(usage.plausible ? new StoryPlayer.Page("\uD83D\uDCF1", duration(reels) + " of reels",
                 reels < limit ? duration(limit - reels) + " left today. " + Vibe.verdict(reels, limit) : Vibe.verdict(reels, limit))
-                : new StoryPlayer.Page("\uD83D\uDCF1", WRONG, "The focus guard still works."));
+                : new StoryPlayer.Page("\uD83D\uDCF1", WRONG, GuardService.running ? "The focus guard is still on." : "The focus guard is off."));
 
         Track day = Track.load(this, LocalDate.now(), events);
         int left = day.goals.size() - day.done();
@@ -693,8 +715,10 @@ public class MainActivity extends Activity {
             LinearLayout row = listRow();
             if (live) row.setTag(Ui.tonal);
             int color = live ? Ui.onTonal : past ? Ui.muted : Ui.ink;
-            row.addView(Ui.text(this, time.format(new Date(e.begin)), 14, live ? Ui.onTonal : Ui.muted, true),
-                    new LinearLayout.LayoutParams(dp(56), -2));
+            TextView at = Ui.text(this, time.format(new Date(e.begin)), 14, live ? Ui.onTonal : Ui.muted, true);
+            at.setMinWidth(dp(56));
+            at.setPadding(0, 0, dp(8), 0);
+            row.addView(at, new LinearLayout.LayoutParams(-2, -2));
             LinearLayout words = Ui.column(this);
             words.addView(Ui.text(this, e.title, 16, color, live));
             words.addView(text(live ? "Now, until " + time.format(new Date(e.end))
@@ -789,7 +813,7 @@ public class MainActivity extends Activity {
         if (updateBox == null) return;
         updateBox.removeAllViews();
         boolean available = latest > Updater.installedVersion(this);
-        if (tab == 0 && access && !available && !broken) return;
+        if (tab == 0 && access && !available && !broken && !locked()) return;
         LinearLayout c = Ui.column(this);
         c.setPadding(dp(20), dp(18), dp(20), dp(20));
         c.setBackground(Ui.round(this, available ? Ui.tonal : Ui.card, 28));
@@ -1142,13 +1166,24 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        installStatus(intent);
+    }
+
+    private void installStatus(Intent intent) {
         if (!Updater.ACTION_STATUS.equals(intent.getAction())) return;
         updating = false;
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            updateNote = "Confirm the install to finish";
-            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null && carriesNothing(confirm)) open(confirm);
+            Intent confirm = null;
+            try {
+                confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirm != null && !carriesNothing(confirm)) confirm = null;
+            } catch (RuntimeException e) {
+                Log.w("Mentor", "Unreadable install prompt", e); // not from Android
+                confirm = null;
+            }
+            updateNote = confirm == null ? "The install prompt could not open. Try again." : "Confirm the install to finish";
+            if (confirm != null) open(confirm);
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             updateNote = "Update cancelled";
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
@@ -1167,7 +1202,7 @@ public class MainActivity extends Activity {
         boolean own = getPackageName().equals(i.getPackage())
                 || i.getComponent() != null && getPackageName().equals(i.getComponent().getPackageName());
         return !own && i.getData() == null && i.getClipData() == null && i.getSelector() == null
-                && !i.hasExtra(Intent.EXTRA_STREAM);
+                && !i.hasExtra(Intent.EXTRA_STREAM) && !i.hasExtra(Intent.EXTRA_INTENT);
     }
 
     private void checkForUpdate() {

@@ -135,6 +135,7 @@ final class Ui {
     static TextView label(Context c, String s) {
         TextView t = text(c, s, 15, primary, true);
         t.setPadding(dp(c, 8), 0, 0, 0);
+        t.setAccessibilityHeading(true);
         return t;
     }
 
@@ -220,7 +221,7 @@ final class Ui {
         b.setTextColor(filled ? 0xFFFFFFFF : onTonal);
         b.setStateListAnimator(null);
         b.setMinHeight(dp(c, 52));
-        b.setPadding(dp(c, 24), 0, dp(c, 24), 0);
+        b.setPadding(dp(c, 24), dp(c, 8), dp(c, 24), dp(c, 8));
         b.setBackground(filled ? glowRipple(c, 26) : ripple(c, tonal, 26));
         tap(b, action);
         return b;

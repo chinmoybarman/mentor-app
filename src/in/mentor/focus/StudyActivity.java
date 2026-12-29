@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** Full-screen page shown over a reel app during a study block. */
@@ -45,7 +46,11 @@ public class StudyActivity extends Activity {
                     .putLong("snoozeUntil", System.currentTimeMillis() + SNOOZE_MS).apply();
             finish();
         }), Ui.top(this, 10));
-        setContentView(root);
+        ScrollView scroll = new ScrollView(this); // keeps both buttons reachable on a short screen
+        scroll.setBackgroundColor(Ui.bg);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
     }
 
     private void goHome() {

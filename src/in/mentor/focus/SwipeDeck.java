@@ -1,16 +1,18 @@
 package in.mentor.focus;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.text.TextUtils;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -19,6 +21,7 @@ final class SwipeDeck extends LinearLayout {
     private final Deck<Track.Goal> deck;
     private final Consumer<Track.Goal> onDone;
     private final FrameLayout pile;
+    private final Button later, did;
     private View card;
     private TextView yes, no;
     private float downX, downY;
@@ -34,10 +37,12 @@ final class SwipeDeck extends LinearLayout {
         pile.setClipChildren(false);
         addView(pile, new LayoutParams(-1, -2));
         LinearLayout buttons = Ui.row(c);
-        buttons.addView(Ui.button(c, "Later", false, () -> leave(false)), new LayoutParams(0, -2, 1));
+        later = Ui.button(c, "Later", false, () -> leave(false));
+        did = Ui.button(c, "Did it", true, () -> leave(true));
+        buttons.addView(later, new LayoutParams(0, -2, 1));
         LayoutParams p = new LayoutParams(0, -2, 1);
         p.leftMargin = Ui.dp(c, 10);
-        buttons.addView(Ui.button(c, "Did it", true, () -> leave(true)), p);
+        buttons.addView(did, p);
         addView(buttons, Ui.top(c, 12));
         deal();
     }
@@ -48,6 +53,9 @@ final class SwipeDeck extends LinearLayout {
         leaving = dragging = false;
         Track.Goal goal = deck.top();
         if (goal == null) return;
+        later.setVisibility(deck.size() > 1 ? VISIBLE : GONE); // the last card has nothing to wait behind
+        later.setContentDescription("Later: " + goal.text);
+        did.setContentDescription("Did it: " + goal.text);
         if (deck.size() > 1) {
             View under = new View(c);
             under.setBackground(Ui.round(c, Ui.high, 28));
@@ -75,17 +83,23 @@ final class SwipeDeck extends LinearLayout {
         stamps.addView(no, new LayoutParams(-2, -2));
         top.addView(stamps);
         TextView text = Ui.text(c, goal.text, 24, 0xFFFFFFFF, true);
-        text.setMaxLines(4);
-        text.setEllipsize(TextUtils.TruncateAt.END);
         top.addView(text, Ui.top(c, 12));
         top.addView(Ui.text(c, deck.size() == 1 ? "Last one" : deck.size() + " left", 14, 0xFFFFFFFF, false),
                 Ui.top(c, 12));
         top.setOnTouchListener((v, e) -> touch(e));
+        // Near the screen edge a swipe must move the card, not trigger Android's back gesture.
+        top.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                v.setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, r - l, b - t))));
         card = top;
         pile.addView(top, new FrameLayout.LayoutParams(-1, -2));
         top.setScaleX(.94f);
         top.setScaleY(.94f);
         top.animate().scaleX(1).scaleY(1).setDuration(320).setInterpolator(Ui.SPRING).start();
+    }
+
+    private void nextCard() {
+        deal();
+        if (deck.top() != null) announceForAccessibility(deck.top().text);
     }
 
     private boolean touch(MotionEvent e) {
@@ -108,6 +122,10 @@ final class SwipeDeck extends LinearLayout {
             case MotionEvent.ACTION_UP:
                 if (dragging && Math.abs(dx) > getWidth() * .3f) leave(dx > 0);
                 else back();
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                back();
+                downX = Float.NaN; // a second finger ends the swipe until the next touch
                 break;
             case MotionEvent.ACTION_CANCEL:
                 back();
@@ -134,6 +152,10 @@ final class SwipeDeck extends LinearLayout {
 
     private void leave(boolean done) {
         if (leaving || deck.top() == null) return;
+        if (!done && deck.size() == 1) {
+            back();
+            return;
+        }
         leaving = true;
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         (done ? yes : no).setAlpha(1);
@@ -141,7 +163,7 @@ final class SwipeDeck extends LinearLayout {
         Track.Goal goal = done ? deck.done() : null;
         if (!done) deck.later();
         card.animate().translationX((done ? 1.4f : -1.4f) * Math.max(1, getWidth())).rotation(done ? 18 : -18)
-                .setDuration(260).setInterpolator(Ui.EASE).withEndAction(this::deal).start();
+                .setDuration(260).setInterpolator(Ui.EASE).withEndAction(this::nextCard).start();
         if (goal != null) onDone.accept(goal);
     }
 }
