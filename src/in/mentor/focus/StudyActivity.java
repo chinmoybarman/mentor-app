@@ -32,14 +32,14 @@ public class StudyActivity extends Activity {
         badge.setScaleY(.5f);
         badge.animate().scaleX(1).scaleY(1).setDuration(450).setInterpolator(Ui.EASE).start();
 
-        TextView title = Ui.text(this, "This is study time", 28, Ui.ink, false);
+        TextView title = Ui.text(this, "Study time. Lock in \uD83D\uDD12", 28, Ui.ink, false);
         title.setGravity(Gravity.CENTER);
         root.addView(title, Ui.top(this, 28));
         TextView event = Ui.text(this, getIntent().getStringExtra("event"), 16, Ui.muted, false);
         event.setGravity(Gravity.CENTER);
         root.addView(event, Ui.top(this, 8));
 
-        root.addView(Ui.button(this, "Close and go back to work", true, this::goHome), Ui.top(this, 36));
+        root.addView(Ui.button(this, "Close it and lock in", true, this::goHome), Ui.top(this, 36));
         root.addView(Ui.button(this, "I need 5 minutes", false, () -> {
             Data.prefs(this).edit()
                     .putLong("snoozeUntil", System.currentTimeMillis() + SNOOZE_MS).apply();

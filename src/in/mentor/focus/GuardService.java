@@ -90,12 +90,11 @@ public class GuardService extends Service {
         }
         if (now - lastAlert < REPEAT_MS) return;
         if (study != null) {
-            nm.notify(2, build(ALERT, "Close it. This is study time.", study));
+            nm.notify(2, build(ALERT, "Close it. This is study time \uD83D\uDD12", study));
             lastAlert = now;
         } else if (reels >= Data.limit(this)) {
             // A broken count still warns, so it can never switch the limit off, but gives no figure.
-            nm.notify(2, build(ALERT, "Reel limit reached", (u.plausible ? reels + " minutes today. " : "")
-                    + "Your GATE date does not move."));
+            nm.notify(2, build(ALERT, "Reel limit reached \uD83D\uDC80", Vibe.limitHit(reels, u.plausible)));
             lastAlert = now;
         }
     }

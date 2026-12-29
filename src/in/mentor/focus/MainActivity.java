@@ -115,6 +115,8 @@ public class MainActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         root = Ui.column(this);
         root.setPadding(dp(16), dp(24), dp(16), dp(112)); // room for the floating bar
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         scroll.addView(root);
         frame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         nav = Ui.row(this);
@@ -332,11 +334,11 @@ public class MainActivity extends Activity {
             boolean on = i == tab;
             LinearLayout item = Ui.row(this);
             item.setGravity(Gravity.CENTER);
-            item.setBackground(Ui.ripple(this, on ? Ui.primary : Ui.high, 26));
-            item.addView(Ui.icon(this, TAB_ICONS[i], on ? Ui.onPrimary : Ui.muted),
+            item.setBackground(on ? Ui.glowRipple(this, 26) : Ui.ripple(this, Ui.high, 26));
+            item.addView(Ui.icon(this, TAB_ICONS[i], on ? 0xFFFFFFFF : Ui.muted),
                     new LinearLayout.LayoutParams(dp(24), dp(24)));
             if (on) {
-                TextView label = Ui.text(this, TABS[i], 14, Ui.onPrimary, true);
+                TextView label = Ui.text(this, TABS[i], 14, 0xFFFFFFFF, true);
                 label.setSingleLine(true);
                 label.setPadding(dp(8), 0, 0, 0);
                 item.addView(label);
@@ -356,13 +358,15 @@ public class MainActivity extends Activity {
         LinearLayout words = Ui.column(this);
         words.setPadding(dp(8), 0, 0, dp(4));
         words.addView(text(new SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(new Date()), 14, Ui.muted));
-        words.addView(Ui.text(this, tab == 0 ? greeting() : TABS[tab], 34, Ui.ink, false));
+        TextView title = Ui.text(this, tab == 0 ? greeting() : TABS[tab], 34, Ui.ink, true);
+        Ui.shine(title);
+        words.addView(title);
         root.addView(words);
     }
 
     private static String greeting() {
         int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-        return h < 5 ? "Time to sleep" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+        return Vibe.greeting(h);
     }
 
     /** Days until the exam, or -1 when no future date is set. */
@@ -387,6 +391,7 @@ public class MainActivity extends Activity {
 
     private void todayPage() {
         updateBox = box();
+        storyRow();
         hero = card(null);
         ring = new RingView(this);
         hero.addView(ring);
@@ -419,6 +424,7 @@ public class MainActivity extends Activity {
         root.addView(tiles, Ui.top(this, 10));
 
         goalsBox = box();
+        goalsBox.setClipChildren(false); // a swiped card may leave its place
 
         planBox = list("Today's plan");
         appsBox = list("Most used");
@@ -436,6 +442,30 @@ public class MainActivity extends Activity {
     /** Drawn once the calendar is read, because study blocks count as goals. */
     private void showGoals() {
         Track day = Track.load(this, LocalDate.now(), events);
+        LinearLayout summary = Ui.column(this);
+        summary.addView(goalsRow(day));
+        goalsBox.addView(summary);
+        List<Track.Goal> open = day.goals.stream().filter(g -> !g.done).collect(Collectors.toList());
+        if (open.isEmpty()) return;
+        LinearLayout swipe = Ui.column(this);
+        swipe.setClipChildren(false);
+        swipe.addView(new SwipeDeck(this, open, g -> {
+            g.done = true;
+            day.save(this);
+            summary.removeAllViews();
+            summary.addView(goalsRow(day));
+            if (day.done() < day.goals.size()) return;
+            swipe.setVisibility(View.GONE);
+            Confetti.burst(this);
+        }));
+        TextView hint = text("Swipe right if you did it, left for later. Untick mistakes in Track.", 13, Ui.muted);
+        hint.setPadding(dp(8), 0, dp(8), 0);
+        swipe.addView(hint, Ui.top(this, 8));
+        goalsBox.addView(swipe, Ui.top(this, 10));
+    }
+
+    private View goalsRow(Track day) {
+        boolean all = !day.goals.isEmpty() && day.done() == day.goals.size();
         LinearLayout goals = Ui.row(this);
         goals.setPadding(dp(18), dp(16), dp(18), dp(16));
         goals.setBackground(Ui.ripple(this, Ui.card, 28));
@@ -443,11 +473,77 @@ public class MainActivity extends Activity {
         LinearLayout words = Ui.column(this);
         words.setPadding(dp(16), 0, 0, 0);
         words.addView(Ui.text(this, day.goals.isEmpty() ? "Set today's goals"
+                : all ? "It's a match \uD83D\uDC98 You and your goals"
                 : day.done() + " of " + day.goals.size() + " goals done", 16, Ui.ink, true));
         words.addView(bar(day.goals.isEmpty() ? 0 : day.done() / (float) day.goals.size()), Ui.top(this, 8));
         goals.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         Ui.tap(goals, () -> openTab(1));
-        goalsBox.addView(goals);
+        return goals;
+    }
+
+    // ---- stories ----
+
+    private void storyRow() {
+        String[] names = {"Reels", "Goals", "Next up", "Exam"};
+        String[] faces = {"\uD83D\uDCF1", "\uD83C\uDFAF", "\u23F3", "\uD83C\uDF93"};
+        LinearLayout row = Ui.row(this);
+        for (int i = 0; i < names.length; i++) {
+            final int index = i;
+            LinearLayout cell = Ui.column(this);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            TextView face = Ui.text(this, faces[i], 0, Ui.ink, false);
+            face.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 28); // stays inside its circle
+            face.setGravity(Gravity.CENTER);
+            android.graphics.drawable.LayerDrawable ring = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{Ui.glow(this, 34), Ui.round(this, Ui.bg, 31),
+                            Ui.round(this, Ui.card, 28)});
+            ring.setLayerInset(1, dp(3), dp(3), dp(3), dp(3));
+            ring.setLayerInset(2, dp(6), dp(6), dp(6), dp(6));
+            face.setBackground(ring);
+            cell.addView(face, new LinearLayout.LayoutParams(dp(68), dp(68)));
+            TextView name = text(names[i], 13, Ui.ink);
+            name.setSingleLine(true);
+            name.setGravity(Gravity.CENTER);
+            cell.addView(name, Ui.top(this, 6));
+            cell.setContentDescription(names[i] + " story");
+            Ui.tap(cell, () -> openStory(index));
+            row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(row, Ui.top(this, 16));
+    }
+
+    private void openStory(int start) {
+        if (usage == null) {
+            say("Still reading your screen time. Try again in a moment.");
+            return;
+        }
+        List<StoryPlayer.Page> pages = new ArrayList<>();
+        long reels = usage.reelMinutes();
+        int limit = Data.limit(this);
+        pages.add(usage.plausible ? new StoryPlayer.Page("\uD83D\uDCF1", duration(reels) + " of reels",
+                reels < limit ? duration(limit - reels) + " left today. " + Vibe.verdict(reels, limit) : Vibe.verdict(reels, limit))
+                : new StoryPlayer.Page("\uD83D\uDCF1", WRONG, "The focus guard still works."));
+
+        Track day = Track.load(this, LocalDate.now(), events);
+        int left = day.goals.size() - day.done();
+        pages.add(day.goals.isEmpty() ? new StoryPlayer.Page("\uD83C\uDFAF", "No goals yet", "Add two in Track. Two beats ten.")
+                : new StoryPlayer.Page("\uD83C\uDFAF", day.done() + " of " + day.goals.size() + " done",
+                left == 0 ? "Ate and left no crumbs." : left == 1 ? "One to go. Finish it." : left + " to go. Pick one and start."));
+
+        long now = System.currentTimeMillis();
+        Data.Event next = null;
+        for (Data.Event e : events) if (next == null && e.end > now) next = e;
+        SimpleDateFormat time = new SimpleDateFormat("HH:mm", Locale.ENGLISH);
+        pages.add(next == null ? new StoryPlayer.Page("\u23F3", "Nothing left today", "Plan tomorrow, then rest.")
+                : new StoryPlayer.Page("\u23F3", next.title, next.begin <= now
+                ? "Happening now, until " + time.format(new Date(next.end)) : "Starts at " + time.format(new Date(next.begin))));
+
+        long days = daysLeft();
+        pages.add(days > 0 ? new StoryPlayer.Page("\uD83C\uDF93", days + (days == 1 ? " day" : " days") + " to GATE",
+                "Future you is watching.")
+                : days == 0 ? new StoryPlayer.Page("\uD83C\uDF93", "GATE is today", "You've got this.")
+                : new StoryPlayer.Page("\uD83C\uDF93", "GATE", "Set your exam date to start the countdown."));
+        StoryPlayer.open(this, pages, start);
     }
 
     private LinearLayout tile(LinearLayout parent) {
@@ -538,11 +634,11 @@ public class MainActivity extends Activity {
         if (ring == null) return;
         boolean on = GuardService.running;
         guardTitle.setText(on ? "On" : "Off");
-        guardTitle.setTextColor(on ? Ui.onPrimary : Ui.ink);
-        guardNote.setTextColor(on ? Ui.onPrimary : Ui.muted);
-        guardIcon.setImageTintList(ColorStateList.valueOf(on ? Ui.onPrimary : Ui.primary));
+        guardTitle.setTextColor(on ? 0xFFFFFFFF : Ui.ink);
+        guardNote.setTextColor(on ? 0xFFFFFFFF : Ui.muted);
+        guardIcon.setImageTintList(ColorStateList.valueOf(on ? 0xFFFFFFFF : Ui.primary));
         guardCard.setContentDescription("Focus guard, " + (on ? "on" : "off"));
-        guardCard.setBackground(Ui.ripple(this, on ? Ui.primary : Ui.card, 28));
+        guardCard.setBackground(on ? Ui.glowRipple(this, 28) : Ui.ripple(this, Ui.card, 28));
         if (usage == null) return;
         fill(goalsBox, planKey(), this::showGoals);
 
@@ -550,8 +646,7 @@ public class MainActivity extends Activity {
         int limit = Data.limit(this);
         boolean ok = usage.plausible;
         ring.set(ok ? reels : -1, limit);
-        verdict.setText(!ok ? WRONG : reels >= limit ? "Over your limit. Put it down."
-                : reels >= limit * .75f ? "Close to your limit" : "You're on track");
+        verdict.setText(ok ? Vibe.verdict(reels, limit) : WRONG);
         verdict.setTextColor(ok ? Ui.level(reels, limit) : Ui.muted);
         hero.setBackground(Ui.round(this, ok ? Ui.mix(Ui.card, Ui.level(reels, limit), .08f) : Ui.card, 32));
         youtube.setText(ok ? duration(usage.minutes(Data.YOUTUBE)) : "–");

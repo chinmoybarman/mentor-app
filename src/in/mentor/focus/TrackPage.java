@@ -150,6 +150,7 @@ final class TrackPage {
             track.save(a);
             ticked = index;
             draw();
+            if (g.done && track.done() == track.goals.size()) Confetti.burst(a);
         });
         return row;
     }

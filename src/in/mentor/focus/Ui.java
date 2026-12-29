@@ -5,10 +5,11 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.LinearGradient;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.os.Build;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -25,7 +26,7 @@ import android.widget.TextView;
 
 import java.util.function.BooleanSupplier;
 
-/** Material You colours, motion and view builders shared by every screen. */
+/** Colours, motion and view builders shared by every screen. */
 final class Ui {
     static final Interpolator EASE = new PathInterpolator(.2f, 0f, 0f, 1f);
     static final Interpolator SPRING = new OvershootInterpolator(2.2f);
@@ -33,34 +34,43 @@ final class Ui {
     private static Dialog showing;
 
     static boolean dark;
-    static int bg, card, high, ink, muted, primary, onPrimary, tonal, onTonal, amber, over;
+    static int bg, card, high, ink, muted, primary, onPrimary, tonal, onTonal, good, amber, over;
 
-    /** Picks light or dark, and the phone's wallpaper colours on Android 12 and newer. */
+    /** Picks light or dark colours. */
     static void load(Context c) {
         dark = (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
-        amber = dark ? 0xFFFFC56B : 0xFF8A5100;
-        over = dark ? 0xFFFFB4AB : 0xFFBA1A1A;
-        if (Build.VERSION.SDK_INT >= 31) {
-            int n900 = c.getColor(android.R.color.system_neutral1_900);
-            int n800 = c.getColor(android.R.color.system_neutral1_800);
-            bg = dark ? n900 : c.getColor(android.R.color.system_neutral1_10);
-            card = dark ? mix(n900, n800, .45f) : c.getColor(android.R.color.system_neutral1_50);
-            high = dark ? mix(n900, c.getColor(android.R.color.system_neutral1_700), .55f)
-                    : c.getColor(android.R.color.system_neutral1_100);
-            ink = c.getColor(dark ? android.R.color.system_neutral1_100 : android.R.color.system_neutral1_900);
-            muted = c.getColor(dark ? android.R.color.system_neutral2_200 : android.R.color.system_neutral2_700);
-            primary = c.getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_600);
-            onPrimary = c.getColor(dark ? android.R.color.system_accent1_800 : android.R.color.system_accent1_0);
-            tonal = c.getColor(dark ? android.R.color.system_accent2_700 : android.R.color.system_accent2_100);
-            onTonal = c.getColor(dark ? android.R.color.system_accent2_100 : android.R.color.system_accent2_900);
-        } else if (dark) {
-            bg = 0xFF0F1512; card = 0xFF1B211E; high = 0xFF303633; ink = 0xFFDEE4DF; muted = 0xFFBFC9C2;
-            primary = 0xFF84D7B7; onPrimary = 0xFF003828; tonal = 0xFF344C42; onTonal = 0xFFCEE9DB;
+        if (dark) {
+            bg = 0xFF000000; card = 0xFF161618; high = 0xFF2A2A2E; ink = 0xFFF5F5F7; muted = 0xFFB4B4BC;
+            primary = 0xFFFF8AC2; onPrimary = 0xFF3B0020; tonal = 0xFF3A2140; onTonal = 0xFFFFD8EC;
+            good = 0xFF5EEAD4; amber = 0xFFFFC56B; over = 0xFFFFB4AB;
         } else {
-            bg = 0xFFF5FBF6; card = 0xFFE9EFEA; high = 0xFFDEE4DF; ink = 0xFF171D1A; muted = 0xFF404944;
-            primary = 0xFF006C4F; onPrimary = 0xFFFFFFFF; tonal = 0xFFCEE9DB; onTonal = 0xFF092018;
+            bg = 0xFFFFFFFF; card = 0xFFF4F4F7; high = 0xFFE7E7ED; ink = 0xFF111114; muted = 0xFF55555F;
+            primary = 0xFFB8135A; onPrimary = 0xFFFFFFFF; tonal = 0xFFFCE4F0; onTonal = 0xFF5A1038;
+            good = 0xFF0F6E66; amber = 0xFF8A5100; over = 0xFFBA1A1A;
         }
+    }
+
+    /** The app's gradient. White text is readable on every part of it. */
+    static GradientDrawable glow(Context c, int radius) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF7C3AED, 0xFFDB2777, 0xFFD61C46});
+        d.setCornerRadius(dp(c, radius));
+        return d;
+    }
+
+    static RippleDrawable glowRipple(Context c, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), glow(c, radius), round(c, 0xFFFFFFFF, radius));
+    }
+
+    /** Runs the gradient through large text. */
+    static void shine(TextView t) {
+        int[] colors = dark ? new int[]{0xFFC4A1FF, 0xFFFF8AC2, 0xFFFF9AA8} : new int[]{0xFF7C3AED, 0xFFC4206B, 0xFFD61C46};
+        t.addOnLayoutChangeListener((v, l, top, r, b, ol, ot, or, ob) -> {
+            float width = t.getLayout() == null ? r - l : t.getLayout().getLineWidth(0);
+            t.getPaint().setShader(new LinearGradient(0, 0, Math.max(1, width), 0, colors, null, Shader.TileMode.CLAMP));
+            t.invalidate();
+        });
     }
 
     static int mix(int a, int b, float t) {
@@ -72,10 +82,10 @@ final class Ui {
         return out;
     }
 
-    /** Main colour while comfortable, amber near the limit, red once over it. */
+    /** Green while comfortable, amber near the limit, red once over it. */
     static int level(float minutes, int limit) {
         if (minutes >= limit) return over;
-        return minutes >= limit * .75f ? amber : primary;
+        return minutes >= limit * .75f ? amber : good;
     }
 
     static void systemBars(Window w, int navColor) {
@@ -207,11 +217,11 @@ final class Ui {
         b.setAllCaps(false);
         b.setTextSize(15);
         b.setTypeface(medium());
-        b.setTextColor(filled ? onPrimary : onTonal);
+        b.setTextColor(filled ? 0xFFFFFFFF : onTonal);
         b.setStateListAnimator(null);
         b.setMinHeight(dp(c, 52));
         b.setPadding(dp(c, 24), 0, dp(c, 24), 0);
-        b.setBackground(ripple(c, filled ? primary : tonal, 26));
+        b.setBackground(filled ? glowRipple(c, 26) : ripple(c, tonal, 26));
         tap(b, action);
         return b;
     }
