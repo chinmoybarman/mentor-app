@@ -15,6 +15,7 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
 
+import java.time.LocalDate;
 import java.util.Arrays;
 
 /** Watches the foreground app and warns when reels break a study block or the daily limit. */
@@ -96,6 +97,15 @@ public class GuardService extends Service {
             // A broken count still warns, so it can never switch the limit off, but gives no figure.
             nm.notify(2, build(ALERT, "Reel limit reached \uD83D\uDC80", Vibe.limitHit(reels, u.plausible)));
             lastAlert = now;
+        } else {
+            String today = LocalDate.now().toString();
+            String warned = Data.prefs(this).getString("nearDay", "");
+            if (LimitRule.warnEarly(reels, Data.limit(this), u.plausible, warned, today)) {
+                // lastAlert stays as it is, so this can never delay the warning at the limit itself.
+                nm.notify(2, build(ALERT, "Almost at your reel limit \uD83D\uDC40",
+                        Vibe.limitNear(reels, Data.limit(this))));
+                Data.prefs(this).edit().putString("nearDay", today).apply();
+            }
         }
     }
 

@@ -26,4 +26,10 @@ final class Vibe {
     static String limitHit(long reels, boolean plausible) {
         return (plausible ? reels + " minutes today. " : "") + "Your GATE date does not move.";
     }
+
+    /** The one early warning, before the limit. */
+    static String limitNear(long reels, int limit) {
+        long left = limit - reels;
+        return left + (left == 1 ? " minute" : " minutes") + " left today. Close it while you're ahead.";
+    }
 }
